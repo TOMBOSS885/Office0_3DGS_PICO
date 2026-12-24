@@ -23,6 +23,14 @@ namespace RoomXR
         public bool drawInSceneView=true;
         public bool autoLoadSingleImport=true;
         public bool autoFrameNewFiles=true;
+        [Header("Standalone headset")]
+        [Tooltip("Build-time spatial merge width, in model units. 0 keeps the source cloud.")]
+        [Min(0)] public float mobileCellWidth=.058f;
+        [Range(.45f,1f)] public float mobileEyeScale=.68f;
+        [Range(.02f,.45f)] public float mobileDiscard=.15f;
+        [HideInInspector] public bool mobilePass;
+        [HideInInspector] public bool profileLevels;
+        [NonSerialized] public float renderRadius=2.1f;
         [Tooltip("Only this asset uses Example Alignment and the sample spawn. Assign your own asset here after calibration.")]
         public GaussianCloud stagedCloud;
         [Tooltip("Optional registration used only by the example asset. Other files use this object's Transform.")]
@@ -31,7 +39,7 @@ namespace RoomXR
         public string Status { get; private set; }="Waiting for PLY";
         GaussianCloud bound,owned;
         Material mat;
-        GraphicsBuffer centers,packed;
+        GraphicsBuffer centers,packed,quadIndices;
         NativeArray<float4> xyz;
         NativeArray<int> bins,keys;
         sealed class View : IDisposable {
@@ -82,7 +90,12 @@ namespace RoomXR
             var walk=FindFirstObjectByType<RoomNavigation>();
             if(walk && cloud)walk.Frame(SceneBounds);
         }
-        void OnEnable(){Camera.onPreCull-=BeforeCamera;Camera.onPreCull+=BeforeCamera;}
+        void OnEnable(){
+            Camera.onPreCull-=BeforeCamera;Camera.onPreCull+=BeforeCamera;
+#if UNITY_ANDROID && !UNITY_EDITOR
+            if(mobilePass)UnityEngine.XR.XRSettings.eyeTextureResolutionScale=mobileEyeScale;
+#endif
+        }
         void OnDisable(){Camera.onPreCull-=BeforeCamera;Release();}
         void OnDestroy(){if(owned)DisposeOwned(owned);}
         static void DisposeOwned(UnityEngine.Object o){
@@ -91,6 +104,7 @@ namespace RoomXR
         void Release(){
             game?.Dispose();editor?.Dispose();game=editor=null;
             centers?.Dispose();packed?.Dispose();centers=packed=null;
+            quadIndices?.Dispose();quadIndices=null;
             if(xyz.IsCreated)xyz.Dispose();
             if(keys.IsCreated)keys.Dispose();
             if(bins.IsCreated)bins.Dispose();
@@ -115,6 +129,17 @@ namespace RoomXR
             packed.SetData(words);
             mat=new Material(shader){hideFlags=HideFlags.HideAndDontSave,enableInstancing=true};
             mat.SetBuffer("_Centers",centers);mat.SetBuffer("_Data",packed);mat.SetInt("_Words",cloud.Words);
+            if(mobilePass){
+                mat.EnableKeyword("ROOM_MOBILE");
+                var ids=new uint[n*6];
+                for(int i=0;i<n;++i){
+                    int k=6*i;uint b=(uint)i*4;
+                    ids[k]=b;ids[k+1]=b+1;ids[k+2]=b+2;
+                    ids[k+3]=b+2;ids[k+4]=b+1;ids[k+5]=b+3;
+                }
+                quadIndices=new GraphicsBuffer(GraphicsBuffer.Target.Index,ids.Length,4);
+                quadIndices.SetData(ids);
+            }
             Status=$"{cloud.name} / {n:N0} splats";
         }
         [BurstCompile(FloatMode=FloatMode.Fast)]
@@ -164,6 +189,12 @@ namespace RoomXR
             var proj=cam.projectionMatrix;
             float mx=cam.stereoEnabled?2.45f:1.23f/Mathf.Abs(proj.m00);
             float my=cam.stereoEnabled?2.45f:1.23f/Mathf.Abs(proj.m11);
+            if(cam.stereoEnabled && mobilePass){
+                var l=cam.GetStereoProjectionMatrix(Camera.StereoscopicEye.Left);
+                var r=cam.GetStereoProjectionMatrix(Camera.StereoscopicEye.Right);
+                mx=Mathf.Clamp(Mathf.Max((1+Mathf.Abs(l.m02))/Mathf.Abs(l.m00),(1+Mathf.Abs(r.m02))/Mathf.Abs(r.m00))+.06f,.9f,2.4f);
+                my=Mathf.Clamp(Mathf.Max((1+Mathf.Abs(l.m12))/Mathf.Abs(l.m11),(1+Mathf.Abs(r.m12))/Mathf.Abs(r.m11))+.06f,.9f,2.4f);
+            }
             var b=SceneBounds;float span=b.extents.magnitude+.01f;
             float mid=Vector3.Dot(b.center-cam.transform.position,cam.transform.forward);
             var state=wc;state.SetRow(3,new Vector4(mx,my,cam.nearClipPlane,cam.farClipPlane));
@@ -182,10 +213,12 @@ namespace RoomXR
             props.SetMatrix("_CloudToWorld",m);props.SetMatrix("_WorldToCloud",m.inverse);
             props.SetFloat("_Bands",Mathf.Min(shDegree,cloud.Degree));
             props.SetFloat("_Footprint",footprint);props.SetBuffer("_Order",view.sorted);
+            props.SetFloat("_Radius",renderRadius);
             b.Expand(.5f);
             var rp=new RenderParams(mat){camera=cam,worldBounds=b,matProps=props,layer=gameObject.layer,
                  shadowCastingMode=ShadowCastingMode.Off,receiveShadows=false,lightProbeUsage=LightProbeUsage.Off};
-            Graphics.RenderPrimitives(rp,MeshTopology.Triangles,view.count*6,1);
+            if(quadIndices!=null)Graphics.RenderPrimitivesIndexed(rp,MeshTopology.Triangles,quadIndices,view.count*6,0,1);
+            else Graphics.RenderPrimitives(rp,MeshTopology.Triangles,view.count*6,1);
         }
         void OnDrawGizmosSelected(){if(cloud){Gizmos.color=new Color(.2f,.9f,.8f,.55f);Gizmos.DrawWireCube(SceneBounds.center,SceneBounds.size);}}
     }

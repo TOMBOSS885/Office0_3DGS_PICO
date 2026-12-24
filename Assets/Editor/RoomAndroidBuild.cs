@@ -36,6 +36,30 @@ public static class RoomAndroidBuild
         Debug.Log($"ROOM_INPUT hands={pico.handTracking} mode={pico.handTrackingSupportType}");
         var viewer=UnityEngine.Object.FindFirstObjectByType<GaussianViewer>();
         if(!viewer || !viewer.cloud || !viewer.shader)throw new Exception("Missing Gaussian scene or shader");
+        if(viewer.mobileCellWidth>0){
+            var old=viewer.cloud;
+            bool staged=old==viewer.stagedCloud;
+            var lite=MobileGaussianLod.Bake(old,viewer.mobileCellWidth,viewer.mobileDiscard,1.18f);
+            const string generated="Assets/__RoomMobile.asset";
+            var cached=AssetDatabase.LoadAssetAtPath<GaussianCloud>(generated);
+            if(cached){
+                EditorUtility.CopySerialized(lite,cached);
+                EditorUtility.SetDirty(cached); UnityEngine.Object.DestroyImmediate(lite);lite=cached;
+            }else AssetDatabase.CreateAsset(lite,generated);
+            viewer.cloud=lite; viewer.stagedCloud=staged?lite:null;
+            viewer.mobilePass=true;
+            viewer.profileLevels=Environment.GetEnvironmentVariable("ROOM_PROFILE")=="1";
+            var walk=UnityEngine.Object.FindFirstObjectByType<RoomNavigation>();
+            if(walk)walk.allowHandMovement=false;
+            var manager=UnityEngine.Object.FindFirstObjectByType<PXR_Manager>();
+            if(manager)manager.foveationLevel=FoveationLevel.Med;
+            QualitySettings.antiAliasing=0;
+            EditorUtility.SetDirty(viewer);
+            EditorSceneManager.MarkSceneDirty(viewer.gameObject.scene);
+            EditorSceneManager.SaveScene(viewer.gameObject.scene);
+            AssetDatabase.SaveAssets();
+            Debug.Log($"ROOM_LOD source={old.Count} mobile={lite.Count} scale={viewer.mobileEyeScale} profiling={viewer.profileLevels}");
+        }
         var xr=XRGeneralSettingsPerBuildTarget.XRGeneralSettingsForBuildTarget(BuildTargetGroup.Android);
         if(!xr||!xr.Manager||xr.Manager.activeLoaders.Count!=1||!(xr.Manager.activeLoaders[0] is PXR_Loader))
             throw new Exception("PICO XR must be the Android loader");

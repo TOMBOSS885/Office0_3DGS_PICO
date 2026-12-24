@@ -15,13 +15,14 @@ Shader "Office0/Stereo Gaussian"
             #pragma vertex Vert
             #pragma fragment Frag
             #pragma multi_compile_instancing
+            #pragma multi_compile_local _ ROOM_MOBILE
             #include "UnityCG.cginc"
 
             StructuredBuffer<float4> _Centers;
             StructuredBuffer<uint> _Data;
             StructuredBuffer<uint> _Order;
             float4x4 _CloudToWorld, _WorldToCloud;
-            float _Bands, _Footprint;
+            float _Bands, _Footprint, _Radius;
             uint _Words;
             struct InVertex { uint vid : SV_VertexID; UNITY_VERTEX_INPUT_INSTANCE_ID };
             struct Pixels {
@@ -64,7 +65,11 @@ Shader "Office0/Stereo Gaussian"
                 UNITY_SETUP_INSTANCE_ID(input);
                 UNITY_INITIALIZE_OUTPUT(Pixels,o);
                 UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(o);
+                #if defined(ROOM_MOBILE)
+                uint id=_Order[input.vid>>2u];
+                #else
                 uint id=_Order[input.vid/6u];
+                #endif
                 uint b=id*_Words;
                 float4 center=_Centers[id];
                 center.xyz=mul(_CloudToWorld,float4(center.xyz,1)).xyz;
@@ -84,19 +89,32 @@ Shader "Office0/Stereo Gaussian"
                 float tr=.5*(xx+yy),gap=length(float2(.5*(xx-yy),xy));
                 float2 radii=min(float2(310,310),sqrt(max(float2(.3,.3),float2(tr+gap,tr-gap))))*_Footprint;
                 float2 axis=abs(xy)<1.e-6 ? (xx>=yy?float2(1,0):float2(0,1)) : normalize(float2(xy,tr+gap-xx));
+                #if defined(ROOM_MOBILE)
+                float2 uv=(float2(input.vid&1u,(input.vid>>1u)&1u)*2.-1.)*_Radius;
+                #else
                 uint k=input.vid%6u;
                 float2 uv=float2(k==1||k==4||k==5?1:-1,k==2||k==3||k==5?1:-1);
                 uv*=min(3.2,sqrt(max(0.01,2.*log(max(1.001,255.*center.w)))));
+                #endif
                 p.xy+=p.w*(axis*uv.x*radii.x+float2(-axis.y,axis.x)*uv.y*radii.y)/halfScreen;
                 o.vertex=p;
                 o.uv=uv;
+                #if defined(ROOM_MOBILE)
+                o.color=float4(saturate(.5+.282094792*Triple(b,6)),center.w);
+                #else
                 o.color=float4(SH(b,center.xyz-_WorldSpaceCameraPos.xyz),center.w);
+                #endif
                 return o;
             }
             half4 Frag(Pixels i) : SV_Target {
                 UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(i);
+                #if defined(ROOM_MOBILE)
+                half2 t=(half2)i.uv;
+                half a=saturate((half)i.color.a*(1.105h*exp2(-.721348h*dot(t,t))-.062h));
+                #else
                 float a=min(.999,i.color.a*exp(-.5*dot(i.uv,i.uv)));
                 clip(a-.00392157);
+                #endif
                 #if !defined(UNITY_COLORSPACE_GAMMA)
                     return half4(GammaToLinearSpace(i.color.rgb)*a,a);
                 #else

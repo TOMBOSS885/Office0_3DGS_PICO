@@ -12,6 +12,17 @@ using Object=UnityEngine.Object;
 
 public static class RoomCheck
 {
+    public static void CheckMobile(){
+        EditorSceneManager.OpenScene(RoomSetup.ScenePath);
+        var v=Object.FindFirstObjectByType<GaussianViewer>();
+        var cam=Camera.main;
+        Require(v && cam && v.cloud && v.mobilePass,"Expected built mobile scene");
+        Capture(v,cam,"mobile");
+        cam.transform.rotation=Quaternion.Euler(12,130,0);
+        Capture(v,cam,"mobile-side");
+        Require(!ShaderUtil.ShaderHasError(v.shader),"mobile shader");
+        Debug.Log("ROOM_MOBILE_OK");
+    }
     static void Require(bool test,string message){
         if(!test)throw new Exception("Room check: "+message);
     }
