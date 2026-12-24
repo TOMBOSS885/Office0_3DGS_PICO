@@ -1,0 +1,174 @@
+using System;
+using System.IO;
+using System.Linq;
+using UnityEngine;
+using UnityEditor;
+using UnityEditor.SceneManagement;
+using UnityEditor.Build;
+using UnityEngine.Rendering;
+using UnityEngine.InputSystem;
+using UnityEngine.InputSystem.XR;
+using Unity.XR.CoreUtils;
+using Unity.XR.PXR;
+using RoomXR;
+using Object=UnityEngine.Object;
+
+[CustomEditor(typeof(GaussianViewer))]
+public class GaussianInspector : Editor
+{
+    public override void OnInspectorGUI(){
+        var v=(GaussianViewer)target;
+        EditorGUILayout.HelpBox("选择一个 3DGS PLY，或将 Project 中的 PLY 拖入 Cloud。可在 Play 模式下预览。",MessageType.Info);
+        if(GUILayout.Button("选择 PLY 文件…",GUILayout.Height(32)))RoomSetup.ChooseFile();
+        using(new EditorGUILayout.HorizontalScope()){
+            if(GUILayout.Button("完整取景  F"))RoomSetup.Focus(v);
+            if(GUILayout.Button("回到出生点  R"))RoomSetup.Home(v);
+        }
+        var previous=v.cloud;
+        DrawDefaultInspector();
+        if(v.cloud!=previous&&v.cloud)RoomSetup.Use(v.cloud);
+        if(v.cloud)EditorGUILayout.HelpBox($"{v.cloud.Count:N0} 个高斯 · SH {v.cloud.Degree} 阶 · 局部尺寸 {v.cloud.Bounds.size:F2}",MessageType.None);
+    }
+}
+public static class RoomSetup
+{
+    public const string ScenePath="Assets/Scenes/GaussianRoom.unity";
+    static GaussianViewer Active()=>Object.FindFirstObjectByType<GaussianViewer>();
+    [MenuItem("3DGS/选择 PLY 文件并加载...")]
+    public static void ChooseFile(){
+        string path=EditorUtility.OpenFilePanel("打开一个 3DGS PLY","","ply");
+        if(string.IsNullOrEmpty(path))return;
+        try{
+            if(EditorApplication.isPlaying){
+                var v=Active();if(!v)throw new Exception("请先打开 GaussianRoom 场景。");
+                v.OpenFile(path);return;
+            }
+            var inside=FileUtil.GetProjectRelativePath(path);
+            if(string.IsNullOrEmpty(inside)||!inside.StartsWith("Assets/",StringComparison.OrdinalIgnoreCase)){
+                inside=AssetDatabase.GenerateUniqueAssetPath("Assets/Office0/Data/"+Path.GetFileName(path));
+                File.Copy(path,inside);
+            }
+            CloudDrop.suppress=true;
+            try{AssetDatabase.ImportAsset(inside,ImportAssetOptions.ForceSynchronousImport);}
+            finally{CloudDrop.suppress=false;}
+            var asset=AssetDatabase.LoadAssetAtPath<GaussianCloud>(inside);
+            if(!asset)throw new InvalidDataException("导入失败。请选择包含透明度、旋转、尺度和球谐系数的非压缩 3DGS PLY。");
+            Use(asset);
+        }catch(Exception ex){EditorUtility.DisplayDialog("3DGS",ex.Message,"确定");}
+    }
+    [MenuItem("Assets/3DGS/在当前场景加载",true)]
+    static bool IsCloud()=>Selection.activeObject is GaussianCloud;
+    [MenuItem("Assets/3DGS/在当前场景加载")]
+    static void Selected()=>Use(Selection.activeObject as GaussianCloud);
+    public static void Use(GaussianCloud cloud){
+        if(!cloud)return;
+        var v=Active();
+        if(!v){Debug.LogError("请先打开 GaussianRoom 场景。");return;}
+        var walk=Object.FindFirstObjectByType<RoomNavigation>();
+        if(!Application.isPlaying){
+            Undo.RecordObject(v,"Load Gaussian PLY");
+            if(walk)Undo.RecordObjects(new Object[]{walk.transform,walk.head.transform,walk.head},"Frame Gaussian PLY");
+        }
+        bool frame=v.autoFrameNewFiles && cloud!=v.stagedCloud;
+        v.Load(cloud,frame);
+        if(!frame&&v.stagedCloud==cloud)Home(v);
+        if(!Application.isPlaying){EditorUtility.SetDirty(v);EditorSceneManager.MarkSceneDirty(v.gameObject.scene);}
+        Selection.activeGameObject=v.gameObject;
+        if(frame)AlignSceneView(Camera.main);
+        EditorApplication.QueuePlayerLoopUpdate();SceneView.RepaintAll();
+    }
+    [MenuItem("3DGS/完整取景")]
+    public static void FocusSelected(){if(Active())Focus(Active());}
+    public static void Focus(GaussianViewer v){
+        v.Frame();
+        if(SceneView.lastActiveSceneView)SceneView.lastActiveSceneView.Frame(v.SceneBounds,true);
+        EditorApplication.QueuePlayerLoopUpdate();SceneView.RepaintAll();
+    }
+    public static void Home(GaussianViewer v){
+        var walk=Object.FindFirstObjectByType<RoomNavigation>();
+        if(!walk||!walk.spawn)return;
+        if(Application.isPlaying)walk.ResetView();
+        else{
+            walk.transform.rotation=Quaternion.Euler(0,walk.spawn.eulerAngles.y,0);
+            walk.head.transform.localPosition=Vector3.zero;
+            walk.head.transform.rotation=walk.spawn.rotation;
+            walk.transform.position+=walk.spawn.position-walk.head.transform.position;
+            AlignSceneView(walk.head);
+            EditorApplication.QueuePlayerLoopUpdate();SceneView.RepaintAll();
+        }
+    }
+    public static void AlignSceneView(Camera cam){
+        var scene=SceneView.lastActiveSceneView;
+        if(!scene||!cam)return;
+        scene.in2DMode=false;scene.drawGizmos=false;scene.showGrid=false;
+        var s=scene.cameraSettings;s.fieldOfView=cam.fieldOfView;scene.cameraSettings=s;
+        float dist=2f;
+        scene.LookAtDirect(cam.transform.position+cam.transform.forward*dist,cam.transform.rotation,
+            dist*Mathf.Sin(cam.fieldOfView*.5f*Mathf.Deg2Rad));
+        scene.Repaint();
+    }
+    public static void Create(){
+        if(File.Exists(ScenePath))throw new InvalidOperationException("Scene already exists. Existing edits preserved.");
+        ConfigureAndroid();
+        var paths=AssetDatabase.FindAssets("t:GaussianCloud").Select(AssetDatabase.GUIDToAssetPath).ToArray();
+        if(paths.Length==0){
+            foreach(var p in Directory.GetFiles("Assets","*.ply",SearchOption.AllDirectories))
+                AssetDatabase.ImportAsset(p.Replace('\\','/'),ImportAssetOptions.ForceSynchronousImport|ImportAssetOptions.ForceUpdate);
+            paths=AssetDatabase.FindAssets("t:GaussianCloud").Select(AssetDatabase.GUIDToAssetPath).ToArray();
+        }
+        if(paths.Length!=1)throw new Exception("Initial setup expects exactly one example PLY.");
+        var scene=EditorSceneManager.NewScene(NewSceneSetup.EmptyScene,NewSceneMode.Single);
+        var cloud=AssetDatabase.LoadAssetAtPath<GaussianCloud>(paths[0]);
+        var rig=new GameObject("XR Origin");
+        var offset=new GameObject("Camera Offset");offset.transform.SetParent(rig.transform,false);
+        var camGO=new GameObject("Main Camera");camGO.transform.SetParent(offset.transform,false);
+        camGO.tag="MainCamera";
+        var cam=camGO.AddComponent<Camera>();cam.clearFlags=CameraClearFlags.SolidColor;
+        cam.backgroundColor=new Color(.025f,.033f,.047f);cam.nearClipPlane=.04f;cam.farClipPlane=90;
+        cam.fieldOfView=62;cam.allowHDR=false;cam.allowMSAA=false;cam.stereoTargetEye=StereoTargetEyeMask.Both;
+        camGO.AddComponent<AudioListener>();
+        var track=camGO.AddComponent<TrackedPoseDriver>();
+        track.positionInput=new InputActionProperty(new InputAction("HMD Position",InputActionType.Value,"<XRHMD>/centerEyePosition",expectedControlType:"Vector3"));
+        track.rotationInput=new InputActionProperty(new InputAction("HMD Rotation",InputActionType.Value,"<XRHMD>/centerEyeRotation",expectedControlType:"Quaternion"));
+        track.trackingStateInput=new InputActionProperty(new InputAction("HMD Tracking",InputActionType.Value,"<XRHMD>/trackingState",expectedControlType:"Integer"));
+        track.updateType=TrackedPoseDriver.UpdateType.UpdateAndBeforeRender;
+        var origin=rig.AddComponent<XROrigin>();
+        origin.Origin=rig;origin.Camera=cam;origin.CameraFloorOffsetObject=offset;
+        origin.RequestedTrackingOriginMode=XROrigin.TrackingOriginMode.Floor;origin.CameraYOffset=1.6f;
+        offset.transform.localPosition=Vector3.up*1.6f;
+        var manager=rig.AddComponent<PXR_Manager>();
+        manager.useRecommendedAntiAliasingLevel=false;manager.eyeTracking=false;manager.openMRC=false;
+        var v=new GameObject("Gaussian Scene").AddComponent<GaussianViewer>();
+        v.shader=Shader.Find("Office0/Stereo Gaussian");
+        if(!v.shader)throw new InvalidOperationException("Missing splat shader");
+        v.cloud=v.stagedCloud=cloud;
+        var spawn=new GameObject("Spawn Point").transform;
+        var walk=rig.AddComponent<RoomNavigation>();walk.head=cam;walk.offset=offset.transform;walk.spawn=spawn;walk.viewer=v;
+        // Only this example scene uses a calibration preset. The importer and renderer do not read this file.
+        var preset=JsonUtility.FromJson<Preset>(File.ReadAllText("Tools/ExamplePose.json"));
+        v.exampleAlignment=new GameObject("Example Alignment").transform;
+        v.exampleAlignment.SetParent(v.transform,false);
+        v.exampleAlignment.SetPositionAndRotation(preset.translation,Quaternion.LookRotation(preset.forward,preset.up));
+        spawn.SetPositionAndRotation(preset.eye,Quaternion.LookRotation(preset.look,Vector3.up));
+        walk.roomLimits=new Bounds(preset.limitCenter,preset.limitSize);
+        Home(v);
+        if(!EditorSceneManager.SaveScene(scene,ScenePath))throw new Exception("Cannot save scene");
+        EditorBuildSettings.scenes=new[]{new EditorBuildSettingsScene(ScenePath,true)};
+        AssetDatabase.SaveAssets();
+        Debug.Log($"ROOM_CREATED {paths[0]}");
+    }
+    [Serializable] public class Preset {
+        public Vector3 translation,forward,up,eye,look,limitCenter,limitSize;
+    }
+    static void ConfigureAndroid(){
+        PlayerSettings.productName="Gaussian Room";
+        PlayerSettings.companyName="Local Lab";
+        PlayerSettings.SetApplicationIdentifier(NamedBuildTarget.Android,"local.gpsslam.office0vr");
+        PlayerSettings.Android.minSdkVersion=AndroidSdkVersions.AndroidApiLevel29;
+        PlayerSettings.Android.targetArchitectures=AndroidArchitecture.ARM64;
+        PlayerSettings.SetScriptingBackend(NamedBuildTarget.Android,ScriptingImplementation.IL2CPP);
+        PlayerSettings.defaultInterfaceOrientation=UIOrientation.LandscapeLeft;
+        PlayerSettings.SetUseDefaultGraphicsAPIs(BuildTarget.Android,false);
+        PlayerSettings.SetGraphicsAPIs(BuildTarget.Android,new[]{GraphicsDeviceType.Vulkan});
+    }
+}

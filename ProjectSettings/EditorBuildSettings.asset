@@ -4,9 +4,11 @@
 EditorBuildSettings:
   m_ObjectHideFlags: 0
   serializedVersion: 2
-  m_Scenes: []
+  m_Scenes:
+  - enabled: 1
+    path: Assets/Scenes/GaussianRoom.unity
+    guid: 04d42a008916d124a9e631d5f0d78061
   m_configObjects:
     Unity.XR.PXR.Settings: {fileID: 11400000, guid: 1deaae8e50d148d42abe8b74396d2da2, type: 2}
     com.unity.xr.management.loader_settings: {fileID: 11400000, guid: 497edbee3548437489f326bdc7831088, type: 2}
   m_UseUCBPForAssetBundles: 0
-

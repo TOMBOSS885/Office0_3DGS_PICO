@@ -1,0 +1,192 @@
+using System;
+using UnityEngine;
+using UnityEngine.Rendering;
+using Unity.Collections;
+using Unity.Burst;
+using Unity.Jobs;
+using Unity.Mathematics;
+
+namespace RoomXR
+{
+    [ExecuteAlways,DisallowMultipleComponent]
+    public sealed class GaussianViewer : MonoBehaviour
+    {
+        public enum Handedness { None,FlipX,FlipY,FlipZ }
+        [Tooltip("Drop an imported 3DGS PLY here.")] public GaussianCloud cloud;
+        public Shader shader;
+        public Handedness axis=Handedness.FlipY;
+        [Range(0,3)] public int shDegree=3;
+        [Range(.5f,2.0f)] public float footprint=1;
+        [Range(0,.1f)] public float opacityCutoff=.004f;
+        [Tooltip("0 renders all available splats. A positive value caps the visible set.")]
+        [Min(0)] public int splatBudget;
+        public bool drawInSceneView=true;
+        public bool autoLoadSingleImport=true;
+        public bool autoFrameNewFiles=true;
+        [Tooltip("Only this asset uses Example Alignment and the sample spawn. Assign your own asset here after calibration.")]
+        public GaussianCloud stagedCloud;
+        [Tooltip("Optional registration used only by the example asset. Other files use this object's Transform.")]
+        public Transform exampleAlignment;
+        public int VisibleCount { get; private set; }
+        public string Status { get; private set; }="Waiting for PLY";
+        GaussianCloud bound,owned;
+        Material mat;
+        GraphicsBuffer centers,packed;
+        NativeArray<float4> xyz;
+        NativeArray<int> bins,keys;
+        sealed class View : IDisposable {
+            public GraphicsBuffer sorted;
+            public NativeArray<uint> indices;
+            public MaterialPropertyBlock props=new MaterialPropertyBlock();
+            public int count;
+            public Matrix4x4 last;
+            public float cutoff;
+            public int budget;
+            public View(int size){
+                sorted=new GraphicsBuffer(GraphicsBuffer.Target.Structured,size,4);
+                indices=new NativeArray<uint>(size,Allocator.Persistent,NativeArrayOptions.UninitializedMemory);
+            }
+            public void Dispose(){ sorted?.Dispose(); if(indices.IsCreated)indices.Dispose(); }
+        }
+        View game,editor;
+        public Matrix4x4 CloudToWorld {
+            get {
+                Vector3 v=Vector3.one;
+                if(axis!=Handedness.None)v[(int)axis-1]=-1;
+                var placement=cloud==stagedCloud && exampleAlignment ? exampleAlignment:transform;
+                return placement.localToWorldMatrix*Matrix4x4.Scale(v);
+            }
+        }
+        public Bounds SceneBounds{
+            get {
+                if(!cloud)return new Bounds(transform.position,Vector3.one);
+                var m=CloudToWorld;var b=cloud.Bounds;
+                Vector3 e=b.extents;
+                var r=new Bounds(m.MultiplyPoint3x4(b.center),Vector3.zero);
+                for(int i=0;i<8;i++)r.Encapsulate(m.MultiplyPoint3x4(b.center+new Vector3((i&1)==0?-e.x:e.x,(i&2)==0?-e.y:e.y,(i&4)==0?-e.z:e.z)));
+                return r;
+            }
+        }
+        public void OpenFile(string path){
+            var data=GaussianPly.Load(path);
+            if(owned)DisposeOwned(owned);
+            owned=data;
+            Load(data,autoFrameNewFiles);
+        }
+        public void Load(GaussianCloud data,bool frame){
+            cloud=data; Release();
+            if(owned && data!=owned){DisposeOwned(owned);owned=null;}
+            if(frame && cloud)Frame();
+        }
+        public void Frame(){
+            var walk=FindFirstObjectByType<RoomNavigation>();
+            if(walk && cloud)walk.Frame(SceneBounds);
+        }
+        void OnEnable(){Camera.onPreCull-=BeforeCamera;Camera.onPreCull+=BeforeCamera;}
+        void OnDisable(){Camera.onPreCull-=BeforeCamera;Release();}
+        void OnDestroy(){if(owned)DisposeOwned(owned);}
+        static void DisposeOwned(UnityEngine.Object o){
+            if(Application.isPlaying)Destroy(o);else DestroyImmediate(o);
+        }
+        void Release(){
+            game?.Dispose();editor?.Dispose();game=editor=null;
+            centers?.Dispose();packed?.Dispose();centers=packed=null;
+            if(xyz.IsCreated)xyz.Dispose();
+            if(keys.IsCreated)keys.Dispose();
+            if(bins.IsCreated)bins.Dispose();
+            if(mat)DisposeOwned(mat);
+            mat=null;bound=null;VisibleCount=0;Status="Waiting for PLY";
+        }
+        void Bind(){
+            Release();
+            bound=cloud;
+            if(!shader||!shader.isSupported){Status="Shader not supported";Debug.LogError(Status,this);return;}
+            int n=cloud.Count;
+            xyz=new NativeArray<float4>(n,Allocator.Persistent,NativeArrayOptions.UninitializedMemory);
+            var positions=cloud.Centers;
+            for(int i=0;i<n;++i){var p=positions[i];xyz[i]=new float4(p.x,p.y,p.z,p.w);}
+            keys=new NativeArray<int>(n,Allocator.Persistent,NativeArrayOptions.UninitializedMemory);
+            bins=new NativeArray<int>(16384,Allocator.Persistent);
+            centers=new GraphicsBuffer(GraphicsBuffer.Target.Structured,n,16);
+            centers.SetData(positions);
+            uint[] words=new uint[n*cloud.Words];
+            Buffer.BlockCopy(cloud.Packed,0,words,0,cloud.Packed.Length);
+            packed=new GraphicsBuffer(GraphicsBuffer.Target.Structured,words.Length,4);
+            packed.SetData(words);
+            mat=new Material(shader){hideFlags=HideFlags.HideAndDontSave,enableInstancing=true};
+            mat.SetBuffer("_Centers",centers);mat.SetBuffer("_Data",packed);mat.SetInt("_Words",cloud.Words);
+            Status=$"{cloud.name} / {n:N0} splats";
+        }
+        [BurstCompile(FloatMode=FloatMode.Fast)]
+        struct Sort : IJob
+        {
+            [ReadOnly] public NativeArray<float4> xyz;
+            public NativeArray<int> keys,bins;
+            public NativeArray<uint> result;
+            public float4 x,y,z;
+            public float near,far,maxX,maxY,offset,scale,cutoff;
+            public int budget;
+            public void Execute(){
+                for(int j=0;j<bins.Length;j++)bins[j]=0;
+                int visible=0;
+                for(int i=0;i<xyz.Length;i++){
+                    var a=xyz[i];var p=new float4(a.xyz,1);
+                    float d=math.dot(p,z);
+                    if(a.w<cutoff||d<near||d>far||math.abs(math.dot(p,x))>maxX*d+.22f||math.abs(math.dot(p,y))>maxY*d+.22f){
+                        keys[i]=-1;continue;
+                    }
+                    int key=math.clamp((int)(offset-d*scale),0,bins.Length-1);
+                    keys[i]=key;bins[key]++;visible++;
+                }
+                int sum=0;
+                for(int i=0;i<bins.Length;i++){int v=bins[i];bins[i]=sum;sum+=v;}
+                for(int i=0;i<xyz.Length;i++)if(keys[i]>=0)result[bins[keys[i]]++]=(uint)i;
+                if(budget>0 && budget<visible){
+                    for(int i=0;i<budget;i++)result[i]=result[(int)((long)i*visible/budget)];
+                    visible=budget;
+                }
+                bins[0]=visible;
+            }
+        }
+        static float4 Row(Matrix4x4 m,int row){
+            var a=m.GetRow(row);return new float4(a.x,a.y,a.z,a.w);
+        }
+        void BeforeCamera(Camera cam){
+            bool scene=cam.cameraType==CameraType.SceneView;
+            if(!isActiveAndEnabled || (!scene && cam.cameraType!=CameraType.Game) || (scene&&!drawInSceneView))return;
+            if((cam.cullingMask&(1<<gameObject.layer))==0)return;
+            if(!cloud){if(bound)Release();return;}
+            if(bound!=cloud|| (mat&&mat.shader!=shader))Bind();
+            if(!mat)return;
+            var view=scene?(editor??=new View(cloud.Count)):(game??=new View(cloud.Count));
+            var m=CloudToWorld;
+            var wc=cam.worldToCameraMatrix*m;
+            var proj=cam.projectionMatrix;
+            float mx=cam.stereoEnabled?2.45f:1.23f/Mathf.Abs(proj.m00);
+            float my=cam.stereoEnabled?2.45f:1.23f/Mathf.Abs(proj.m11);
+            var b=SceneBounds;float span=b.extents.magnitude+.01f;
+            float mid=Vector3.Dot(b.center-cam.transform.position,cam.transform.forward);
+            var state=wc;state.SetRow(3,new Vector4(mx,my,cam.nearClipPlane,cam.farClipPlane));
+            if(!state.Equals(view.last)||view.budget!=splatBudget||view.cutoff!=opacityCutoff){
+                float scale=(bins.Length-1)/(2*span);
+                var sort=new Sort{xyz=xyz,keys=keys,bins=bins,result=view.indices,
+                    x=Row(wc,0),y=Row(wc,1),z=-Row(wc,2),near=cam.nearClipPlane,far=cam.farClipPlane,
+                    maxX=mx,maxY=my,offset=(mid+span)*scale,scale=scale,cutoff=opacityCutoff,budget=splatBudget};
+                sort.Run();
+                view.count=bins[0];view.last=state;view.budget=splatBudget;view.cutoff=opacityCutoff;
+                if(view.count>0)view.sorted.SetData(view.indices,0,0,view.count);
+            }
+            if(!scene)VisibleCount=view.count;
+            if(view.count==0)return;
+            var props=view.props;
+            props.SetMatrix("_CloudToWorld",m);props.SetMatrix("_WorldToCloud",m.inverse);
+            props.SetFloat("_Bands",Mathf.Min(shDegree,cloud.Degree));
+            props.SetFloat("_Footprint",footprint);props.SetBuffer("_Order",view.sorted);
+            b.Expand(.5f);
+            var rp=new RenderParams(mat){camera=cam,worldBounds=b,matProps=props,layer=gameObject.layer,
+                 shadowCastingMode=ShadowCastingMode.Off,receiveShadows=false,lightProbeUsage=LightProbeUsage.Off};
+            Graphics.RenderPrimitives(rp,MeshTopology.Triangles,view.count*6,1);
+        }
+        void OnDrawGizmosSelected(){if(cloud){Gizmos.color=new Color(.2f,.9f,.8f,.55f);Gizmos.DrawWireCube(SceneBounds.center,SceneBounds.size);}}
+    }
+}

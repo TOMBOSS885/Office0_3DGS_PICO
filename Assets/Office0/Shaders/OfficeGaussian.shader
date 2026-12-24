@@ -1,0 +1,109 @@
+Shader "Office0/Stereo Gaussian"
+{
+    SubShader
+    {
+        Tags { "Queue"="Transparent" "RenderType"="Transparent" "DisableBatching"="True" }
+        Pass
+        {
+            Name "SPLATS"
+            Blend One OneMinusSrcAlpha
+            ZWrite Off
+            ZTest LEqual
+            Cull Off
+            CGPROGRAM
+            #pragma target 4.5
+            #pragma vertex Vert
+            #pragma fragment Frag
+            #pragma multi_compile_instancing
+            #include "UnityCG.cginc"
+
+            StructuredBuffer<float4> _Centers;
+            StructuredBuffer<uint> _Data;
+            StructuredBuffer<uint> _Order;
+            float4x4 _CloudToWorld, _WorldToCloud;
+            float _Bands, _Footprint;
+            uint _Words;
+            struct InVertex { uint vid : SV_VertexID; UNITY_VERTEX_INPUT_INSTANCE_ID };
+            struct Pixels {
+                float4 vertex : SV_POSITION;
+                float2 uv : TEXCOORD0;
+                float4 color : TEXCOORD1;
+                UNITY_VERTEX_OUTPUT_STEREO
+            };
+            float2 Pair(uint i) {
+                uint h=_Data[i];
+                return float2(f16tof32(h & 65535u),f16tof32(h >> 16u));
+            }
+            float3 Triple(uint start, uint offset) {
+                uint k=start+(offset>>1u);
+                float2 a=Pair(k),b=Pair(k+1);
+                return ((offset & 1u)!=0u) ? float3(a.y,b) : float3(a,b.x);
+            }
+            float3 SH(uint baseIndex, float3 direction) {
+                float3 d=normalize(mul((float3x3)_WorldToCloud,direction));
+                float x=d.x,y=d.y,z=d.z;
+                float3 col=0.5+0.282094792*Triple(baseIndex,6);
+                if(_Bands>=1) col+=0.488602512*(-y*Triple(baseIndex,9)+z*Triple(baseIndex,12)-x*Triple(baseIndex,15));
+                if(_Bands>=2) {
+                    col+=1.09254843*(x*y*Triple(baseIndex,18)-y*z*Triple(baseIndex,21)-z*x*Triple(baseIndex,27));
+                    col+=(0.946174696*z*z-0.315391565)*Triple(baseIndex,24)+0.546274215*(x*x-y*y)*Triple(baseIndex,30);
+                }
+                if(_Bands>=3){
+                    col+=-.59004359*y*(3*x*x-y*y)*Triple(baseIndex,33)
+                      +2.89061144*x*y*z*Triple(baseIndex,36)
+                      -.4570458*y*(5*z*z-1)*Triple(baseIndex,39)
+                      +.37317633*z*(5*z*z-3)*Triple(baseIndex,42)
+                      -.4570458*x*(5*z*z-1)*Triple(baseIndex,45)
+                      +1.44530572*z*(x*x-y*y)*Triple(baseIndex,48)
+                      -.59004359*x*(x*x-3*y*y)*Triple(baseIndex,51);
+                }
+                return max(col,0.);
+            }
+            Pixels Vert(InVertex input) {
+                Pixels o;
+                UNITY_SETUP_INSTANCE_ID(input);
+                UNITY_INITIALIZE_OUTPUT(Pixels,o);
+                UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(o);
+                uint id=_Order[input.vid/6u];
+                uint b=id*_Words;
+                float4 center=_Centers[id];
+                center.xyz=mul(_CloudToWorld,float4(center.xyz,1)).xyz;
+                float4 p=mul(UNITY_MATRIX_VP,float4(center.xyz,1));
+                o.vertex=float4(2,2,2,1);
+                if (p.w<max(.015,_ProjectionParams.y) || any(abs(p.xy)>1.5*p.w)) return o;
+                // Per-eye perspective Jacobian, including asymmetric frusta and flipped GPU projection.
+                float2 halfScreen=0.5*_ScreenParams.xy;
+                float2 ndc=p.xy/p.w;
+                float scale=Pair(b+_Words-1).x;
+                float3 jx=mul(UNITY_MATRIX_VP[0].xyz-ndc.x*UNITY_MATRIX_VP[3].xyz,(float3x3)_CloudToWorld)*(scale*halfScreen.x/p.w);
+                float3 jy=mul(UNITY_MATRIX_VP[1].xyz-ndc.y*UNITY_MATRIX_VP[3].xyz,(float3x3)_CloudToWorld)*(scale*halfScreen.y/p.w);
+                float2 v0=Pair(b),v1=Pair(b+1),v2=Pair(b+2);
+                float3x3 C=float3x3(v0.x,v0.y,v1.x,v0.y,v1.y,v2.x,v1.x,v2.x,v2.y);
+                float3 cx=mul(C,jx),cy=mul(C,jy);
+                float xx=dot(jx,cx)+.3,xy=dot(jx,cy),yy=dot(jy,cy)+.3;
+                float tr=.5*(xx+yy),gap=length(float2(.5*(xx-yy),xy));
+                float2 radii=min(float2(310,310),sqrt(max(float2(.3,.3),float2(tr+gap,tr-gap))))*_Footprint;
+                float2 axis=abs(xy)<1.e-6 ? (xx>=yy?float2(1,0):float2(0,1)) : normalize(float2(xy,tr+gap-xx));
+                uint k=input.vid%6u;
+                float2 uv=float2(k==1||k==4||k==5?1:-1,k==2||k==3||k==5?1:-1);
+                uv*=min(3.2,sqrt(max(0.01,2.*log(max(1.001,255.*center.w)))));
+                p.xy+=p.w*(axis*uv.x*radii.x+float2(-axis.y,axis.x)*uv.y*radii.y)/halfScreen;
+                o.vertex=p;
+                o.uv=uv;
+                o.color=float4(SH(b,center.xyz-_WorldSpaceCameraPos.xyz),center.w);
+                return o;
+            }
+            half4 Frag(Pixels i) : SV_Target {
+                UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(i);
+                float a=min(.999,i.color.a*exp(-.5*dot(i.uv,i.uv)));
+                clip(a-.00392157);
+                #if !defined(UNITY_COLORSPACE_GAMMA)
+                    return half4(GammaToLinearSpace(i.color.rgb)*a,a);
+                #else
+                    return half4(i.color.rgb*a,a);
+                #endif
+            }
+            ENDCG
+        }
+    }
+}
