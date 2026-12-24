@@ -25,12 +25,14 @@ namespace RoomXR
         public bool autoFrameNewFiles=true;
         [Header("Standalone headset")]
         [Tooltip("Build-time spatial merge width, in model units. 0 keeps the source cloud.")]
-        [Min(0)] public float mobileCellWidth=.058f;
-        [Range(.45f,1f)] public float mobileEyeScale=.68f;
-        [Range(.02f,.45f)] public float mobileDiscard=.15f;
+        [Min(0)] public float mobileCellWidth=.047f;
+        [Range(.45f,1.15f)] public float mobileEyeScale=.90f;
+        [Range(.02f,.45f)] public float mobileDiscard=.115f;
+        [Tooltip("Keep high-contrast cells unmerged. 0 disables this detail pass.")]
+        [Range(0,.3f)] public float detailThreshold=.067f;
+        [Range(1f,1.4f)] public float mergedSpread=1.09f;
         [HideInInspector] public bool mobilePass;
-        [HideInInspector] public bool profileLevels;
-        [NonSerialized] public float renderRadius=2.1f;
+        [Range(1.6f,2.7f)] public float renderRadius=2.05f;
         [Tooltip("Only this asset uses Example Alignment and the sample spawn. Assign your own asset here after calibration.")]
         public GaussianCloud stagedCloud;
         [Tooltip("Optional registration used only by the example asset. Other files use this object's Transform.")]

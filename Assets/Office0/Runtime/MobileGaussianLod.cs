@@ -10,8 +10,14 @@ namespace RoomXR
     {
         struct Cell
         {
-            public float sum,transparency;
+            public float sum,transparency,colourSecondMoment;
+            public int count;
             public Vector3 mean,col,diag,cross;
+            public bool Detailed(float threshold){
+                if(count<2 || threshold<=0)return false;
+                float variance=Mathf.Max(0,colourSecondMoment/sum-(col/sum).sqrMagnitude);
+                return variance*.282094792f*.282094792f>3f*threshold*threshold;
+            }
             public void Add(Vector3 p,Vector3 c,Vector3 d,Vector3 off,float a,float w)
             {
                 if(sum==0)transparency=1;
@@ -23,9 +29,11 @@ namespace RoomXR
                 diag+=(d+Vector3.Scale(delta,after))*w;
                 cross+=(off+new Vector3(delta.x*after.y,delta.x*after.z,delta.y*after.z))*w;
                 col+=c*w;
+                colourSecondMoment+=Vector3.Dot(c,c)*w;
+                ++count;
             }
         }
-        public static GaussianCloud Bake(GaussianCloud input,float cellSize,float discard,float spread)
+        public static GaussianCloud Bake(GaussianCloud input,float cellSize,float discard,float spread,float detailThreshold)
         {
             if(!input || cellSize<=0)throw new ArgumentException("Expected cloud and positive cell width");
             var bin=new Dictionary<Vector3Int,Cell>();
@@ -44,22 +52,31 @@ namespace RoomXR
                 Vector3 p=a;
                 var key=Vector3Int.FloorToInt(p/cellSize);
                 bin.TryGetValue(key,out var cell);
-                cell.Add(p,new Vector3(Val(b+6),Val(b+7),Val(b+8)),diag,off,a.w,a.w*area);
+                float weight=a.w*Mathf.Clamp(area,.012f*cellSize*cellSize,.38f*cellSize*cellSize);
+                cell.Add(p,new Vector3(Val(b+6),Val(b+7),Val(b+8)),diag,off,a.w,weight);
                 bin[key]=cell;
             }
             if(bin.Count<1)throw new ArgumentException("No splats passed the opacity threshold");
-            var centers=new Vector4[bin.Count];
+            // Keep individual splats in high-contrast cells (e.g. text, chair edges,
+            // screen textures). The allocation and the final pass use identical keys.
+            int total=bin.Count;
+            var detail=new HashSet<Vector3Int>();
+            foreach(var pair in bin)if(pair.Value.Detailed(detailThreshold)){
+                total+=pair.Value.count-1;detail.Add(pair.Key);
+            }
+            var centers=new Vector4[total];
             // Degree zero, six covariance coefficients and three SH coefficients + scale.
-            var packed=new ushort[bin.Count*12];
+            var packed=new ushort[total*12];
             int j=0;
             foreach(var pair in bin)
             {
+                if(detail.Contains(pair.Key))continue;
                 var cell=pair.Value;
                 var mean=cell.mean;
                 var c=cell.col/cell.sum;
                 var d=cell.diag/cell.sum;var o=cell.cross/cell.sum;
                 float norm=Mathf.Max(1e-14f,Mathf.Max(d.x,Mathf.Max(d.y,d.z)));
-                float unit=Mathf.Sqrt(norm)*spread;
+                float unit=Mathf.Sqrt(norm)*(cell.count==1?1.01f:spread);
                 d/=norm;o/=norm;
                 centers[j]=new Vector4(mean.x,mean.y,mean.z,Mathf.Min(.998f,(1-cell.transparency)*1.12f));
                 int b=j*12;
@@ -70,6 +87,17 @@ namespace RoomXR
                 packed[b+8]=Mathf.FloatToHalf(c.z);packed[b+10]=Mathf.FloatToHalf(unit);
                 j++;
             }
+            for(int i=0;i<input.Count && detail.Count>0;i++){
+                Vector4 a=input.Centers[i];
+                if(a.w<discard||!detail.Contains(Vector3Int.FloorToInt((Vector3)a/cellSize)))continue;
+                centers[j]=a;
+                int src=i*input.Words*2;
+                Array.Copy(halves,src,packed,j*12,9);
+                packed[j*12+10]=halves[src+input.Words*2-2];
+                j++;
+            }
+            if(j!=total)throw new InvalidOperationException("LOD count mismatch");
+            Debug.Log($"ROOM_LOD cells={bin.Count} detailCells={detail.Count} unmerged={j-bin.Count+detail.Count}");
             var bytes=new byte[packed.Length*2];Buffer.BlockCopy(packed,0,bytes,0,bytes.Length);
             var output=ScriptableObject.CreateInstance<GaussianCloud>();
             output.Init(centers,bytes,0,6,input.Bounds);output.name=input.name+"-mobile";

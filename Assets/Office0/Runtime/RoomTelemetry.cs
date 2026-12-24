@@ -13,7 +13,6 @@ namespace RoomXR
         float start;
         int frames;
         bool active;
-        int phase;
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         static void Attach(){
             var c=Camera.main;
@@ -42,14 +41,6 @@ namespace RoomXR
             h.TryGetFeatureValue(CommonUsages.isTracked,out bool tracked);
             float ipd=head.stereoEnabled?Vector3.Distance(head.GetStereoViewMatrix(Camera.StereoscopicEye.Left).inverse.GetColumn(3),head.GetStereoViewMatrix(Camera.StereoscopicEye.Right).inverse.GetColumn(3)):0;
             var input=Unity.XR.PXR.PXR_HandTracking.GetActiveInputDevice();
-            if(viewer && viewer.profileLevels){
-                Debug.Log($"ROOM_PROFILE phase={phase} fps={frames/(t-start):F1} visible={viewer.VisibleCount} width={XRSettings.eyeTextureWidth} scale={XRSettings.renderViewportScale} radius={viewer.renderRadius}");
-                if(++phase==3)viewer.renderRadius=1.6f;
-                if(phase==5){viewer.renderRadius=2.1f;viewer.splatBudget=9000;}
-                if(phase==7){viewer.splatBudget=0;XRSettings.renderViewportScale=.72f;}
-                if(phase==9){XRSettings.renderViewportScale=1f;viewer.enabled=false;}
-                if(phase==10){viewer.enabled=true;viewer.profileLevels=false;}
-            }
             Debug.Log($"ROOM_XR fps={frames/(t-start):F1} refresh={hz:F0} stereo={head.stereoEnabled} twoEyeViews={ipd>.01f} passes={passes} size={XRSettings.eyeTextureWidth}x{XRSettings.eyeTextureHeight} headTracked={tracked} controllerL={l.isValid} controllerR={r.isValid} visible={(viewer?viewer.VisibleCount:0)} input={input}");
             frames=0;start=t;
         }

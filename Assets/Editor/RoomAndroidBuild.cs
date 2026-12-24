@@ -39,7 +39,7 @@ public static class RoomAndroidBuild
         if(viewer.mobileCellWidth>0){
             var old=viewer.cloud;
             bool staged=old==viewer.stagedCloud;
-            var lite=MobileGaussianLod.Bake(old,viewer.mobileCellWidth,viewer.mobileDiscard,1.18f);
+            var lite=MobileGaussianLod.Bake(old,viewer.mobileCellWidth,viewer.mobileDiscard,viewer.mergedSpread,viewer.detailThreshold);
             const string generated="Assets/__RoomMobile.asset";
             var cached=AssetDatabase.LoadAssetAtPath<GaussianCloud>(generated);
             if(cached){
@@ -48,7 +48,6 @@ public static class RoomAndroidBuild
             }else AssetDatabase.CreateAsset(lite,generated);
             viewer.cloud=lite; viewer.stagedCloud=staged?lite:null;
             viewer.mobilePass=true;
-            viewer.profileLevels=Environment.GetEnvironmentVariable("ROOM_PROFILE")=="1";
             var walk=UnityEngine.Object.FindFirstObjectByType<RoomNavigation>();
             if(walk)walk.allowHandMovement=false;
             var manager=UnityEngine.Object.FindFirstObjectByType<PXR_Manager>();
@@ -58,7 +57,7 @@ public static class RoomAndroidBuild
             EditorSceneManager.MarkSceneDirty(viewer.gameObject.scene);
             EditorSceneManager.SaveScene(viewer.gameObject.scene);
             AssetDatabase.SaveAssets();
-            Debug.Log($"ROOM_LOD source={old.Count} mobile={lite.Count} scale={viewer.mobileEyeScale} profiling={viewer.profileLevels}");
+            Debug.Log($"ROOM_LOD source={old.Count} mobile={lite.Count} scale={viewer.mobileEyeScale} radius={viewer.renderRadius}");
         }
         var xr=XRGeneralSettingsPerBuildTarget.XRGeneralSettingsForBuildTarget(BuildTargetGroup.Android);
         if(!xr||!xr.Manager||xr.Manager.activeLoaders.Count!=1||!(xr.Manager.activeLoaders[0] is PXR_Loader))

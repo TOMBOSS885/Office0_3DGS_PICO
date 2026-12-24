@@ -1,4 +1,4 @@
-param([int]$BuildNumber=1,[switch]$DualInput,[switch]$ProfileLevels,[string]$UnityEditor="E:\unity\6000.3.24f1\Editor\Unity.exe")
+param([int]$BuildNumber=1,[switch]$DualInput,[string]$UnityEditor="E:\unity\6000.3.24f1\Editor\Unity.exe")
 $ErrorActionPreference='Stop'
 $root=(Get-Item -LiteralPath (Join-Path $PSScriptRoot '..')).FullName
 $stage=Join-Path $root 'Builds\AndroidWorkspace'
@@ -16,7 +16,6 @@ foreach($name in 'Assets','Packages','ProjectSettings'){
 $env:ROOM_APK_OUTPUT=Join-Path $out "GaussianRoom-$BuildNumber.apk"
 $env:ROOM_BUILD_NUMBER=[string]$BuildNumber
 $env:ROOM_DUAL_INPUT=if($DualInput){'1'}else{'0'}
-$env:ROOM_PROFILE=if($ProfileLevels){'1'}else{'0'}
 $proc=Start-Process -FilePath $UnityEditor -ArgumentList @('-batchmode','-quit','-projectPath',("`""+$stage+"`""),'-buildTarget','Android','-executeMethod','RoomAndroidBuild.BuildLocalTest','-logFile',("`""+$log+"`"")) -WindowStyle Hidden -PassThru
 Write-Output "Unity $($proc.Id) writing $log"
 $proc.WaitForExit()
