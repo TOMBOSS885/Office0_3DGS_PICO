@@ -19,6 +19,46 @@
 - [示例标定](Tools/ExamplePose.json) 仅在首次创建示例场景时使用，已写入场景。加载新模型无需读取该文件或任何相机轨迹。
 - [桌面渲染验证](Evidence/room.png) 与 [另一份文件取景](Evidence/alternate-fit.png) 来自编辑器。项目包含 PICO Integration SDK 3.4.0、XRI 3.3.2、Built-in 管线和 Android PICO XR Loader。已完成本地 Android 测试构建和启动。
 
+## PICO 4 Pro 电脑独显串流
+
+在原工程保存场景。用 USB 数据线连接已开启开发者模式的头显，打开 PICO Developer Center，确认设备与串流服务就绪，退出两端的 PICO Connect。双击根目录的 **启动 PICO 独显串流.cmd**。预览编辑器打开后保持 Game 窗口可见，等待首轮加载和着色器初始化。结束时停止 Play 并关闭 LivePreview 窗口。无需在头显中打开 Gaussian Map 独立 APK。
+
+原工程是开发入口。脚本将磁盘上的 Assets、Packages 和 ProjectSettings 增量复制到 Builds/LivePreview，插件引用和 Windows XR 加载器只写入副本。未保存的编辑、已删除的旧文件不会自动同步。不要在副本里做需要保留的修改。副本已打开时，脚本拒绝覆盖。关闭后重新启动即可同步。原 APK、原 PLY、Android 加载器均独立保留。
+
+本机使用 Unity 6000.3.24f1、Integration SDK 3.4.0、XRI 3.3.2、PICO Live Preview 1.0.5、PDC 1.5.0、Streaming Service 2.5.5.8 和 PICO OS 5.13.7。Windows 使用 Direct3D 11 与单独的 PXR_PTLoader。保留现有 PICO XR 路径和双目场景，无需迁移 Unity OpenXR 或 Spatial。该插件仅供 Unity 编辑器预览。参考 [PICO 实时预览](https://developer.picoxr.com/document/unity/preview-app-scenes/) 和 [PDC 排查指南](https://developer.picoxr.com/zh/document/unity/pdc-troubleshooting/)。
+
+### 启动与调节
+
+在工程根目录运行以下命令。每次启动前先关闭旧串流副本。本机插件路径在不入库的 UserSettings/LivePreviewPlugin.txt。其他电脑可传入 `-Plugin` 指向含 package.json 的目录，或设置 PICO_LIVE_PREVIEW，编辑器路径可传 `-UnityEditor`。
+
+```powershell
+.\Tools\Start-LivePreview.ps1
+.\Tools\Start-LivePreview.ps1 -Scene Assets/Scenes/Map.unity -OpacityTarget 0 -Mirror
+.\Tools\Start-LivePreview.ps1 -OpacityTarget 0.21 -PaceHz 90
+.\Tools\Measure-LivePreview.ps1 -Last 12 | Format-Table HostTime,FPS,Visible,P95ms,Over21ms,Frames,Turning
+```
+
+- 第一条使用默认 Map。右手 A 键复位，左摇杆平移，右摇杆转向和升降。头显跟踪使用原始姿态，没有额外平滑。控制器有连接记录，未逐项验证串流端按键。Android 手势移动逻辑不用于 Windows。
+- 第二条用于原画对照，显示电脑镜像，保留完整源模型。原画更吃显卡，首次完整模型试验约 24–33 FPS。默认请求关闭电脑镜像，优先保留头显分辨率。需要看电脑端 Game 画面可加 `-Mirror`。
+- 第三条进一步减少低透明度高斯，适用于复杂视角持续掉帧。默认 OpacityTarget 为 0.16，50 万个高斯以下不抽样。采样固定，保留入选高斯原有位置、形状和球谐，补偿低透明度。还会缩小透明尾部及极大投影。可能出现颗粒、透明叠加变化和快速转向时短暂的排序误差。修改只在内存中生效。
+- 最后一条查看最近 12 个三秒窗口。先确认头显保持唤醒，PDC 正在串流。Unity 的跟踪标记可能在休眠时保持旧值，不能单独证明视频到达。休眠后建议停止 Play，避免独显继续绘制。
+
+### 转头抖动复核
+
+本机头显接收应用的 PxrMetric 为 90 Hz，Unity 插件未回报有效刷新率。默认取消额外的软件限帧，预览副本限制为一帧排队，按 90 Hz 调度更新。换设备后按接收端刷新率设置 `-PaceHz`，0 关闭该节奏控制。排序在后台运行，上一份排序可复用，左右眼投影使用当前相机矩阵。
+
+运行 `./Tools/Start-LivePreview.ps1 -MeasurePacing` 可做约 36 秒的自动对照。保持头显静止，每 12 秒切换一次，先无节奏控制，再启用，随后暂时关闭透明尾部优化，最后恢复默认。普通启动没有自动切换。主机日志为 Logs/LivePreview.log。对比 LIVE_RENDER 中每个 Unity 帧一次的 OnPostRender 回调间隔，Over21ms 统计大于 21 ms 的回调间隔，Turning 统计相邻相机方向变化超过 0.1° 的帧。回调时间不等同于 GPU 完成时间或镜片呈现时间。头显用 `adb logcat -d -s PSS:I PxrMetric:I` 查看两路视频的 frame_rate，传输延迟出现负值的字段不用于判断。
+
+在同一静止视角，每眼 1920 × 1920、1011384 个二阶高斯、654661 个可见高斯，关闭与开启透明尾部优化各取连续四个三秒窗口。本机记录见 Evidence/LivePreview-steady.log 与 Evidence/LivePreview-steady-device.log。日志和图像仅在本机保存。
+
+| 指标 | 关闭 | 开启 |
+|---|---:|---:|
+| Unity 三秒窗口平均 FPS | 78.9 | 89.0 |
+| 回调间隔超过 21 ms | 215 / 949 | 21 / 1069 |
+| 各窗口第 95 百分位间隔 | 23.94–24.77 ms | 16.92–17.68 ms |
+
+另用 `./Tools/Start-LivePreview.ps1 -ConfigureOnly` 在 Builds/LivePreviewCheck 离屏渲染 1200 × 680 同机位对照与 181 帧左右各 40° 扫视，输出到该副本的 Evidence 文件夹。单机位 RGB PSNR 以完整桌面渲染为参考，独立版 v5 为 21.12 dB，默认串流渲染为 28.30 dB。只评估编码前相对原画的差异。离屏扫视不包含真实手持转动、USB 编解码、光学显示或佩戴感受。
+
 ## PICO 独立版
 
 在工程根目录用 PowerShell 运行 `./Tools/Build-LocalTest.ps1 -BuildNumber 4 -DualInput`，可复现第 4 版的构建配置。后续更新请递增版本号。脚本将保存到磁盘的工程复制到 Builds 下单独编译，使用标准 Android 调试签名。不要在原工程直接调用 RoomAndroidBuild.BuildLocalTest，因为它会改写构建副本的场景。若 Unity 不在默认位置，可传入 -UnityEditor 指定 Unity.exe。

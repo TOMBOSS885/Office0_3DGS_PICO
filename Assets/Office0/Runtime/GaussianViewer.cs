@@ -36,6 +36,9 @@ namespace RoomXR
         [Tooltip("Limit oversized Gaussian axes before merging. 0 keeps the original size.")]
         [Min(0)] public float mobileScaleLimit;
         [HideInInspector] public bool mobilePass;
+        // Enabled in the separate Live Preview workspace only.
+        [System.NonSerialized] public bool previewPass;
+        [System.NonSerialized] public bool fastPreview;
         [Range(1.6f,2.7f)] public float renderRadius=2.05f;
         [Tooltip("Only this asset uses Example Alignment and the sample spawn. Assign your own asset here after calibration.")]
         public GaussianCloud stagedCloud;
@@ -56,11 +59,21 @@ namespace RoomXR
             public Matrix4x4 last;
             public float cutoff;
             public int budget;
+            public bool pending;
+            public JobHandle job;
+            public void Publish(NativeArray<int> bins){
+                if(pending){job.Complete();pending=false;}
+                count=bins[0];
+                if(count>0)sorted.SetData(indices,0,0,count);
+            }
             public View(int size){
                 sorted=new GraphicsBuffer(GraphicsBuffer.Target.Structured,size,4);
                 indices=new NativeArray<uint>(size,Allocator.Persistent,NativeArrayOptions.UninitializedMemory);
             }
-            public void Dispose(){ sorted?.Dispose(); if(indices.IsCreated)indices.Dispose(); }
+            public void Dispose(){
+                if(pending)job.Complete();
+                sorted?.Dispose(); if(indices.IsCreated)indices.Dispose();
+            }
         }
         View game,editor;
         public Matrix4x4 CloudToWorld {
@@ -135,8 +148,9 @@ namespace RoomXR
             packed.SetData(words);
             mat=new Material(shader){hideFlags=HideFlags.HideAndDontSave,enableInstancing=true};
             mat.SetBuffer("_Centers",centers);mat.SetBuffer("_Data",packed);mat.SetInt("_Words",cloud.Words);
-            if(mobilePass){
-                mat.EnableKeyword("ROOM_MOBILE");
+            if(mobilePass)mat.EnableKeyword("ROOM_MOBILE");
+            if(mobilePass||previewPass){
+                if(previewPass)mat.EnableKeyword("ROOM_PREVIEW");
                 var ids=new uint[n*6];
                 for(int i=0;i<n;++i){
                     int k=6*i;uint b=(uint)i*4;
@@ -190,12 +204,15 @@ namespace RoomXR
             if(bound!=cloud|| (mat&&mat.shader!=shader))Bind();
             if(!mat)return;
             var view=scene?(editor??=new View(cloud.Count)):(game??=new View(cloud.Count));
+            // Both cameras share the scratch bins. A preview sort writes only
+            // CPU memory until complete. The last GPU order stays drawable.
+            if(game!=null && game.pending && (scene||game.job.IsCompleted))game.Publish(bins);
             var m=CloudToWorld;
             var wc=cam.worldToCameraMatrix*m;
             var proj=cam.projectionMatrix;
             float mx=cam.stereoEnabled?2.45f:1.23f/Mathf.Abs(proj.m00);
             float my=cam.stereoEnabled?2.45f:1.23f/Mathf.Abs(proj.m11);
-            if(cam.stereoEnabled && mobilePass){
+            if(cam.stereoEnabled && (mobilePass||previewPass)){
                 var l=cam.GetStereoProjectionMatrix(Camera.StereoscopicEye.Left);
                 var r=cam.GetStereoProjectionMatrix(Camera.StereoscopicEye.Right);
                 mx=Mathf.Clamp(Mathf.Max((1+Mathf.Abs(l.m02))/Mathf.Abs(l.m00),(1+Mathf.Abs(r.m02))/Mathf.Abs(r.m00))+.06f,.9f,2.4f);
@@ -206,18 +223,25 @@ namespace RoomXR
             var state=wc;state.SetRow(3,new Vector4(mx,my,cam.nearClipPlane,cam.farClipPlane));
             // Tiny head movements still use the current stereo matrices. The order
             // depends only on direction. Keep a frustum margin for small translations.
-            bool reuse=mobilePass && view.count>0 && view.last.GetRow(3)==state.GetRow(3)
+            bool reuse=(mobilePass||previewPass) && view.count>0 && view.last.GetRow(3)==state.GetRow(3)
                 && ((Vector3)view.last.GetRow(2)-(Vector3)state.GetRow(2)).sqrMagnitude<0.00005f
                 && ((Vector3)view.last.GetRow(0)-(Vector3)state.GetRow(0)).sqrMagnitude<0.00005f
                 && ((Vector3)view.last.GetColumn(3)-(Vector3)state.GetColumn(3)).sqrMagnitude<0.0001f;
-            if((!reuse && !state.Equals(view.last))||view.budget!=splatBudget||view.cutoff!=opacityCutoff){
+            if(!view.pending && ((!reuse && !state.Equals(view.last))||view.budget!=splatBudget||view.cutoff!=opacityCutoff)){
                 float scale=(bins.Length-1)/(2*span);
                 var sort=new Sort{xyz=xyz,keys=keys,bins=bins,result=view.indices,
                     x=Row(wc,0),y=Row(wc,1),z=-Row(wc,2),near=cam.nearClipPlane,far=cam.farClipPlane,
                     maxX=mx,maxY=my,offset=(mid+span)*scale,scale=scale,cutoff=opacityCutoff,budget=splatBudget};
-                sort.Run();
-                view.count=bins[0];view.last=state;view.budget=splatBudget;view.cutoff=opacityCutoff;
-                if(view.count>0)view.sorted.SetData(view.indices,0,0,view.count);
+                bool background=previewPass && !scene && view.count>0;
+                if(background){
+                    view.job=sort.Schedule();
+                    view.pending=true;
+                    JobHandle.ScheduleBatchedJobs();
+                }else{
+                    sort.Run();
+                    view.Publish(bins);
+                }
+                view.last=state;view.budget=splatBudget;view.cutoff=opacityCutoff;
             }
             if(!scene)VisibleCount=view.count;
             if(view.count==0)return;
@@ -225,7 +249,7 @@ namespace RoomXR
             props.SetMatrix("_CloudToWorld",m);props.SetMatrix("_WorldToCloud",m.inverse);
             props.SetFloat("_Bands",Mathf.Min(shDegree,cloud.Degree));
             props.SetFloat("_Footprint",footprint);props.SetBuffer("_Order",view.sorted);
-            props.SetFloat("_Radius",renderRadius);
+            props.SetFloat("_Radius",previewPass ? (fastPreview ? 1.95f : 0f) : renderRadius);
             b.Expand(.5f);
             var rp=new RenderParams(mat){camera=cam,worldBounds=b,matProps=props,layer=gameObject.layer,
                  shadowCastingMode=ShadowCastingMode.Off,receiveShadows=false,lightProbeUsage=LightProbeUsage.Off};

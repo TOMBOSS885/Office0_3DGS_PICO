@@ -15,7 +15,7 @@ Shader "Office0/Stereo Gaussian"
             #pragma vertex Vert
             #pragma fragment Frag
             #pragma multi_compile_instancing
-            #pragma multi_compile_local _ ROOM_MOBILE
+            #pragma multi_compile_local _ ROOM_MOBILE ROOM_PREVIEW
             #include "UnityCG.cginc"
 
             StructuredBuffer<float4> _Centers;
@@ -65,7 +65,7 @@ Shader "Office0/Stereo Gaussian"
                 UNITY_SETUP_INSTANCE_ID(input);
                 UNITY_INITIALIZE_OUTPUT(Pixels,o);
                 UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(o);
-                #if defined(ROOM_MOBILE)
+                #if defined(ROOM_MOBILE) || defined(ROOM_PREVIEW)
                 uint id=_Order[input.vid>>2u];
                 #else
                 uint id=_Order[input.vid/6u];
@@ -94,8 +94,21 @@ Shader "Office0/Stereo Gaussian"
                 radii=min(radii,float2(54.,54.));
                 float2 uv=(float2(input.vid&1u,(input.vid>>1u)&1u)*2.-1.)*_Radius;
                 #else
+                #if defined(ROOM_PREVIEW)
+                float2 uv=float2(input.vid&1u,(input.vid>>1u)&1u)*2.-1.;
+                #else
                 uint k=input.vid%6u;
                 float2 uv=float2(k==1||k==4||k==5?1:-1,k==2||k==3||k==5?1:-1);
+                #endif
+                #if defined(ROOM_PREVIEW)
+                // Shrink transparent tails in the sampled preview. The full
+                // reference path below keeps the original alpha cutoff.
+                if(_Radius>0.){
+                    radii=min(radii,float2(80.,80.));
+                    if(any(abs(p.xy/p.w)>1.+_Radius*radii.x/halfScreen))return o;
+                    uv*=_Radius;
+                }else
+                #endif
                 uv*=min(3.2,sqrt(max(0.01,2.*log(max(1.001,255.*center.w)))));
                 #endif
                 p.xy+=p.w*(axis*uv.x*radii.x+float2(-axis.y,axis.x)*uv.y*radii.y)/halfScreen;
@@ -115,6 +128,11 @@ Shader "Office0/Stereo Gaussian"
                 half a=saturate((half)i.color.a*(1.105h*exp2(-.721348h*dot(t,t))-.062h));
                 #else
                 float a=min(.999,i.color.a*exp(-.5*dot(i.uv,i.uv)));
+                #if defined(ROOM_PREVIEW)
+                // Approximate the missing mass after truncating at 1.95 sigma.
+                if(_Radius>0.)a=saturate(a*1.08);
+                else
+                #endif
                 clip(a-.00392157);
                 #endif
                 #if !defined(UNITY_COLORSPACE_GAMMA)

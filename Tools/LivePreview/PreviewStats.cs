@@ -1,0 +1,173 @@
+#if UNITY_EDITOR_WIN
+using UnityEngine;
+using UnityEngine.XR;
+using System.IO;
+using System.Globalization;
+using System.Collections.Generic;
+namespace RoomXR
+{
+    public sealed class PreviewStats : MonoBehaviour
+    {
+        GaussianCloud reduced,source;
+        // Deterministic opacity-weighted sampling. For alpha a < t retain
+        // with probability a/t and use alpha t. Keep all other attributes.
+        public static GaussianCloud Prepare(GaussianViewer v){
+            v.previewPass=true;
+            var input=v.cloud;
+            float t=float.Parse(File.ReadAllText("PreviewOpacity.txt"),CultureInfo.InvariantCulture);
+            if(input.Count<500000||t<=0||t>.5f)return null;
+            bool Keep(int i){
+                uint x=unchecked((uint)i+1u);
+                unchecked{
+                    x=(x^(x>>16))*0x7feb352du;
+                    x=(x^(x>>15))*0x846ca68bu;
+                    x^=x>>16;
+                }
+                float a=input.Centers[i].w;
+                return a>=v.opacityCutoff && a>t*((x>>8)*(1f/16777216));
+            }
+            int n=0;
+            for(int i=0;i<input.Count;i++)if(Keep(i))n++;
+            if(n==0||n==input.Count)return null;
+            var centers=new Vector4[n];
+            int stride=input.Words*4;
+            var packed=new byte[checked(stride*n)];
+            for(int i=0,j=0;i<input.Count;i++){
+                if(!Keep(i))continue;
+                var p=input.Centers[i];
+                p.w=Mathf.Max(t,p.w);
+                centers[j]=p;
+                System.Buffer.BlockCopy(input.Packed,i*stride,packed,j*stride,stride);
+                j++;
+            }
+            var result=ScriptableObject.CreateInstance<GaussianCloud>();
+            result.name=input.name+"-preview";
+            result.Init(centers,packed,input.Degree,input.Words,input.Bounds);
+            bool staged=v.stagedCloud==input;
+            if(staged)v.stagedCloud=result;
+            v.fastPreview=true;
+            v.Load(result,false);
+            Debug.Log($"LIVE_SAMPLE from={input.Count} to={n} SH={input.Degree} target={t}");
+            return result;
+        }
+        readonly List<XRDisplaySubsystem> displays=new List<XRDisplaySubsystem>();
+        GaussianViewer viewer;
+        Camera head;
+        float start;
+        int frames,late;
+        readonly float[] intervals=new float[2048];
+        int samples,windows,requested,queued,defaultPace;
+        readonly float[] drawn=new float[2048];
+        int postCount,postLate,postFrame=-1,turnFrames;
+        double lastPost;
+        Quaternion lastLook;
+        // Count one post-render callback per Unity frame, including multipass stereo.
+        // This is a CPU timestamp, independent of headset video decoder statistics.
+        void OnPostRender(){
+            if(!head || !head.stereoEnabled || Time.frameCount==postFrame)return;
+            postFrame=Time.frameCount;
+            double now=Time.realtimeSinceStartupAsDouble;
+            if(lastPost>0 && postCount<drawn.Length){
+                float ms=(float)((now-lastPost)*1000);
+                drawn[postCount++]=ms;
+                if(ms>21f)postLate++;
+                if(Quaternion.Angle(lastLook,head.transform.rotation)>.1f)turnFrames++;
+            }
+            lastPost=now;lastLook=head.transform.rotation;
+        }
+        bool measure;
+        double last;
+        int pace;
+        double due;
+        void SetGate(int hz){
+            pace=hz;
+            due=0;
+            Debug.Log($"LIVE_GATE hz={hz} window={windows}");
+        }
+        // Only pace the preview host. No interpolation or filtering of tracked poses.
+        void Update(){
+            if(pace<30)return;
+            double now=Time.realtimeSinceStartupAsDouble;
+            if(due>now && due-now<.035){
+                while(due-now>.002){
+                    System.Threading.Thread.Sleep(1);
+                    now=Time.realtimeSinceStartupAsDouble;
+                }
+                while(now<due){
+                    System.Threading.Thread.SpinWait(15);
+                    now=Time.realtimeSinceStartupAsDouble;
+                }
+            }
+            due=System.Math.Max(now-.00025,due)+1.0/pace;
+        }
+        // Compare pacing under the same connected headset. Never drive the camera.
+        void SetPacing(int fps,int depth){
+            Application.targetFrameRate=fps;
+            QualitySettings.maxQueuedFrames=depth;
+            Debug.Log($"LIVE_TEST target={fps} queued={depth} window={windows}");
+        }
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
+        static void Attach(){
+            if(Camera.main)Camera.main.gameObject.AddComponent<PreviewStats>();
+        }
+        void Start(){
+            head=GetComponent<Camera>();viewer=FindFirstObjectByType<GaussianViewer>();
+            Application.runInBackground=true;
+            QualitySettings.vSyncCount=0;QualitySettings.antiAliasing=0;
+            viewer.drawInSceneView=false;
+            source=viewer.cloud;
+            reduced=Prepare(viewer);
+            var args=File.ReadAllText("PreviewTiming.txt").Trim().Split(' ');
+            requested=int.Parse(args[0]);queued=int.Parse(args[1]);measure=args[2]=="1";
+            if(args[3]=="0"){
+                SubsystemManager.GetSubsystems(displays);
+                foreach(var d in displays)if(d.running)d.SetPreferredMirrorBlitMode(XRMirrorViewBlitMode.None);
+            }
+            SetPacing(requested,queued);
+            defaultPace=int.Parse(args[4]);
+            SetGate(measure?0:defaultPace);
+            last=Time.realtimeSinceStartupAsDouble;
+            Debug.Log($"LIVE_HOST batch={Application.isBatchMode} camera={head.enabled} active={Application.isFocused}");
+            Debug.Log($"LIVE_TEST fast={viewer.fastPreview}");
+            start=Time.realtimeSinceStartup;
+            Debug.Log($"LIVE_PLAY gpu={SystemInfo.graphicsDeviceName} cloud={viewer.cloud.Count} SH={Mathf.Min(viewer.cloud.Degree,viewer.shDegree)} mobile={viewer.mobilePass}");
+        }
+        void OnDestroy(){
+            if(!reduced)return;
+            if(viewer && viewer.stagedCloud==reduced)viewer.stagedCloud=source;
+            if(viewer && viewer.cloud==reduced)viewer.Load(source,false);
+            Destroy(reduced);
+        }
+        void LateUpdate(){
+            double now=Time.realtimeSinceStartupAsDouble;
+            float ms=(float)((now-last)*1000);
+            last=now;
+            if(samples<intervals.Length)intervals[samples++]=ms;
+            frames++;
+            if(ms>21f)late++;
+            float t=Time.realtimeSinceStartup;
+            if(t-start<3f)return;
+            displays.Clear();SubsystemManager.GetSubsystems(displays);
+            int passes=0;float hz=0;
+            foreach(var d in displays)if(d.running){passes=d.GetRenderPassCount();d.TryGetDisplayRefreshRate(out hz);break;}
+            var h=InputDevices.GetDeviceAtXRNode(XRNode.Head);
+            h.TryGetFeatureValue(CommonUsages.isTracked,out bool tracked);
+            float ipd=head.stereoEnabled?Vector3.Distance(head.GetStereoViewMatrix(Camera.StereoscopicEye.Left).inverse.GetColumn(3),head.GetStereoViewMatrix(Camera.StereoscopicEye.Right).inverse.GetColumn(3)):0;
+            Debug.Log($"LIVE_XR fps={frames/(t-start):F1} stereo={head.stereoEnabled} twoEyeViews={ipd>.01f} passes={passes} size={XRSettings.eyeTextureWidth}x{XRSettings.eyeTextureHeight} headTracked={tracked} controllerL={InputDevices.GetDeviceAtXRNode(XRNode.LeftHand).isValid} controllerR={InputDevices.GetDeviceAtXRNode(XRNode.RightHand).isValid} visible={viewer.VisibleCount} late={late}/{frames}");
+            System.Array.Sort(intervals,0,samples);
+            Debug.Log($"LIVE_TIMING {System.DateTime.Now:HH:mm:ss.fff} hz={hz:F1} target={Application.targetFrameRate} queue={QualitySettings.maxQueuedFrames} p10={intervals[samples/10]:F2} p50={intervals[samples/2]:F2} p95={intervals[samples*95/100]:F2} p99={intervals[samples*99/100]:F2} max={intervals[samples-1]:F2} ms");
+            if(postCount>0){
+                System.Array.Sort(drawn,0,postCount);
+                Debug.Log($"LIVE_RENDER gate={pace} p50={drawn[postCount/2]:F2} p95={drawn[postCount*95/100]:F2} p99={drawn[postCount*99/100]:F2} ms late={postLate}/{postCount} turning={turnFrames}");
+            }
+            postCount=postLate=turnFrames=0;
+            frames=late=samples=0;start=t;windows++;
+            if(measure)switch(windows){
+                case 4:SetGate(defaultPace);break;
+                case 8:viewer.fastPreview=false;Debug.Log("LIVE_TEST fast=false");break;
+                case 12:viewer.fastPreview=reduced!=null;Debug.Log("LIVE_TEST fast="+viewer.fastPreview);break;
+            }
+        }
+    }
+}
+#endif
