@@ -1,6 +1,8 @@
 # Gaussian Room · Unity 编辑器预览
 
-用 Unity 6000.3.24f1 打开本工程，双击 [GaussianRoom 场景](Assets/Scenes/GaussianRoom.unity)。在 Game 视图点击 Play，点击画面后拖动鼠标转头。WASD 移动，Q / E 下降和上升，Shift 加速，滚轮前后移动，F 完整取景，R 复位，H 隐藏提示。
+用 Unity 6000.3.24f1 打开根目录 **Office0_3DGS_PICO**。要在 PICO 4 Pro 里看 map.ply，请打开 [Map 场景](Assets/Scenes/Map.unity)，连接头显后直接点击 Unity 顶部 **▶ Play**。此场景包含室内出生点和地图朝向。另一份 [GaussianRoom 场景](Assets/Scenes/GaussianRoom.unity) 原本为 Office 0 标定，换上其他模型时会自动完整取景，可能离房间很远。
+
+只用键鼠时，可在 Edit → Project Settings → XR Plug-in Management → PC 选项卡关闭 Initialize XR on Startup。恢复串流时重新勾选。桌面模式在 Game 视图内拖动鼠标转头，WASD 移动，Q / E 升降，Shift 加速，滚轮前后移动，F 完整取景，R 复位，H 隐藏提示。
 
 ## 更换文件
 
@@ -21,27 +23,43 @@
 
 ## PICO 4 Pro 电脑独显串流
 
-在原工程保存场景。用 USB 数据线连接已开启开发者模式的头显，打开 PICO Developer Center，确认设备与串流服务就绪，退出两端的 PICO Connect。双击根目录的 **启动 PICO 独显串流.cmd**。预览编辑器打开后保持 Game 窗口可见，等待首轮加载和着色器初始化。结束时停止 Play 并关闭 LivePreview 窗口。无需在头显中打开 Gaussian Map 独立 APK。
+1. 用 USB 数据线连接已开启开发者模式的头显，退出两端的 PICO Connect，打开 PICO Developer Center（PDC）。唤醒头显，按实际活动空间完成安全边界确认，确认 PDC 的设备和串流服务就绪。
+2. 在源工程的 Project 面板双击 **Assets → Scenes → Map**。标题栏显示 **Android** 和 **DX11** 是正常的。编辑器通过 PC 端的 PICO Live Preview 串流，Android 打包仍使用 PICO XR 和 Vulkan。串流时不用启动 APK、切换构建平台、打开副本或运行外部脚本。
+3. 点击 Unity 工具栏的 **▶**。等待模型加载，确认 PDC 进入 Streaming。Game 窗口默认显示左眼。移动控制为左摇杆平移，右摇杆转向和升降，右手 A 键复位。Windows 不使用 Android 的手势移动逻辑。
+4. 点击 **■** 结束串流。休眠或安全边界界面打断视频时，先停止 Play，完成头显提示并确认 PDC 就绪，再点 ▶。Unity 的帧率和镜像只能说明电脑正在渲染。
 
-原工程是开发入口。脚本将磁盘上的 Assets、Packages 和 ProjectSettings 增量复制到 Builds/LivePreview，插件引用和 Windows XR 加载器只写入副本。未保存的编辑、已删除的旧文件不会自动同步。不要在副本里做需要保留的修改。副本已打开时，脚本拒绝覆盖。关闭后重新启动即可同步。原 APK、原 PLY、Android 加载器均独立保留。
+在编辑状态下选中 **Gaussian Scene → Gaussian Viewer → PICO Live Preview · 电脑串流**。调整后下次点 ▶ 生效。
+
+| 选项 | 默认值 | 作用 |
+|---|---|---|
+| Preview Opacity | 0.16 | 低透明度高斯采样阈值。0 保留原画，调到 0.21 可进一步减轻复杂视角的负载 |
+| Preview Hz | 90 | 本机头显接收端为 90 Hz。0 关闭额外节奏控制 |
+| Preview Mirror | 开 | Game 窗口显示左眼。关闭可减少电脑镜像开销，此时 Game 可能是黑色 |
+
+原始 345 万个高斯保留在 PLY 中，默认预览使用 1,011,384 个二阶高斯。50 万个高斯以下不抽样。入选高斯保留位置、形状和球谐，低透明度有补偿，并限制大投影和透明尾部。可能出现颗粒和快速转向时短暂的透明排序误差。优化只在检测到 Live Preview 加载器后启用，退出播放时释放临时模型。
+
+### 换电脑或从 Git 重新获取
+
+本机已将官方插件安装在 `Packages/com.unity.pico.livepreview`，插件包由本机提供，Git 管理 XR 配置、场景和优化代码。新电脑请在打开工程前将同版官方插件解压到此目录，确认其下直接包含 package.json、Editor 和 Runtime。也可在 Unity 的 Package Manager 中选择 Install package from disk，指向插件的 package.json。不要同时安装两份。
+
+在 XR Plug-in Management 的 PC 选项卡勾选 Initialize XR on Startup，加载器只选 **PICO Live Preview**。Windows 图形接口使用 Direct3D11，改动后重新打开 Unity。无需修改 Android 选项卡。
 
 本机使用 Unity 6000.3.24f1、Integration SDK 3.4.0、XRI 3.3.2、PICO Live Preview 1.0.5、PDC 1.5.0、Streaming Service 2.5.5.8 和 PICO OS 5.13.7。Windows 使用 Direct3D 11 与单独的 PXR_PTLoader。保留现有 PICO XR 路径和双目场景，无需迁移 Unity OpenXR 或 Spatial。该插件仅供 Unity 编辑器预览。参考 [PICO 实时预览](https://developer.picoxr.com/document/unity/preview-app-scenes/) 和 [PDC 排查指南](https://developer.picoxr.com/zh/document/unity/pdc-troubleshooting/)。
 
-### 启动与调节
+### 实测与可选诊断
 
-在工程根目录运行以下命令。每次启动前先关闭旧串流副本。本机插件路径在不入库的 UserSettings/LivePreviewPlugin.txt。其他电脑可传入 `-Plugin` 指向含 package.json 的目录，或设置 PICO_LIVE_PREVIEW，编辑器路径可传 `-UnityEditor`。
+源工程点 Play 已在 RTX 4060 上测试。首次关闭镜像时，四个连续的转头窗口共约 12 秒，Unity 为 89.4–90.0 FPS，1,079 次渲染回调间隔均未超过 21 ms。第二次开启镜像，在另一个可见高斯更多的静止视角，头显双路 1920 × 1920 视频在 20:13:22–20:13:35 记录到 78–81 FPS。两次视角不同，不能把帧率差全部归因于镜像。记录保存在本机 Evidence/EditorPlay-native.log 和 Evidence/EditorPlay-mirror-device.log。
+
+日常使用只需要 Unity 播放按钮。下方命令仅用于读取当前编辑器日志或单独复测。第一条读取 `%LOCALAPPDATA%\Unity\Editor\Editor.log`，其余三条会打开 Builds/LivePreview 诊断副本。副本只接收源工程已保存的改动，不回写源工程。不要让两个编辑器同时串流。
 
 ```powershell
+.\Tools\Measure-LivePreview.ps1 -Last 12 | Format-Table HostTime,FPS,Visible,P95ms,Over21ms,Frames,Turning
 .\Tools\Start-LivePreview.ps1
 .\Tools\Start-LivePreview.ps1 -Scene Assets/Scenes/Map.unity -OpacityTarget 0 -Mirror
 .\Tools\Start-LivePreview.ps1 -OpacityTarget 0.21 -PaceHz 90
-.\Tools\Measure-LivePreview.ps1 -Last 12 | Format-Table HostTime,FPS,Visible,P95ms,Over21ms,Frames,Turning
 ```
 
-- 第一条使用默认 Map。右手 A 键复位，左摇杆平移，右摇杆转向和升降。头显跟踪使用原始姿态，没有额外平滑。控制器有连接记录，未逐项验证串流端按键。Android 手势移动逻辑不用于 Windows。
-- 第二条用于原画对照，显示电脑镜像，保留完整源模型。原画更吃显卡，首次完整模型试验约 24–33 FPS。默认请求关闭电脑镜像，优先保留头显分辨率。需要看电脑端 Game 画面可加 `-Mirror`。
-- 第三条进一步减少低透明度高斯，适用于复杂视角持续掉帧。默认 OpacityTarget 为 0.16，50 万个高斯以下不抽样。采样固定，保留入选高斯原有位置、形状和球谐，补偿低透明度。还会缩小透明尾部及极大投影。可能出现颗粒、透明叠加变化和快速转向时短暂的排序误差。修改只在内存中生效。
-- 最后一条查看最近 12 个三秒窗口。先确认头显保持唤醒，PDC 正在串流。Unity 的跟踪标记可能在休眠时保持旧值，不能单独证明视频到达。休眠后建议停止 Play，避免独显继续绘制。
+诊断副本默认关闭镜像，可加 `-Mirror` 开启。需要分析副本日志时，给 Measure-LivePreview.ps1 加上 `-Log Logs/LivePreview.log`。首次原画模式试验约 24–33 FPS。控制器有连接记录，未逐项验证串流端按键。
 
 ### 转头抖动复核
 

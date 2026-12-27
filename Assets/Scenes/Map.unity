@@ -421,6 +421,9 @@ MonoBehaviour:
   renderRadius: 1.83
   stagedCloud: {fileID: -4216044325564689860, guid: fbe5cadba6a61f74aa788c0a9787b12f, type: 3}
   exampleAlignment: {fileID: 197687609}
+  previewOpacity: 0.16
+  previewHz: 90
+  previewMirror: 1
 --- !u!4 &364120613
 Transform:
   m_ObjectHideFlags: 0

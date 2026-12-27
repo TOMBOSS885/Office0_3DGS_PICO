@@ -36,7 +36,7 @@ namespace RoomXR
         [Tooltip("Limit oversized Gaussian axes before merging. 0 keeps the original size.")]
         [Min(0)] public float mobileScaleLimit;
         [HideInInspector] public bool mobilePass;
-        // Enabled in the separate Live Preview workspace only.
+        // Transient flags. Only the editor preview enables this render path.
         [System.NonSerialized] public bool previewPass;
         [System.NonSerialized] public bool fastPreview;
         [Range(1.6f,2.7f)] public float renderRadius=2.05f;
@@ -44,6 +44,15 @@ namespace RoomXR
         public GaussianCloud stagedCloud;
         [Tooltip("Optional registration used only by the example asset. Other files use this object's Transform.")]
         public Transform exampleAlignment;
+#if UNITY_EDITOR_WIN
+        [Header("PICO Live Preview · 电脑串流")]
+        [Tooltip("小于 50 万个高斯不抽样。0 保留原画，调高可减轻独显负载。")]
+        [Range(0f,.5f)] public float previewOpacity=.16f;
+        [Tooltip("按头显接收端刷新率设置。0 关闭额外节奏控制。")]
+        [Range(0,120)] public int previewHz=90;
+        [Tooltip("在 Game 窗口镜像头显画面。关闭时优先给头显留出渲染时间。")]
+        public bool previewMirror=true;
+#endif
         public int VisibleCount { get; private set; }
         public string Status { get; private set; }="Waiting for PLY";
         GaussianCloud bound,owned;

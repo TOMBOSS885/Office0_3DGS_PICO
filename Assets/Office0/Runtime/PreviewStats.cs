@@ -1,8 +1,7 @@
 #if UNITY_EDITOR_WIN
 using UnityEngine;
 using UnityEngine.XR;
-using System.IO;
-using System.Globalization;
+using UnityEngine.XR.Management;
 using System.Collections.Generic;
 namespace RoomXR
 {
@@ -14,7 +13,7 @@ namespace RoomXR
         public static GaussianCloud Prepare(GaussianViewer v){
             v.previewPass=true;
             var input=v.cloud;
-            float t=float.Parse(File.ReadAllText("PreviewOpacity.txt"),CultureInfo.InvariantCulture);
+            float t=v.previewOpacity;
             if(input.Count<500000||t<=0||t>.5f)return null;
             bool Keep(int i){
                 uint x=unchecked((uint)i+1u);
@@ -56,7 +55,9 @@ namespace RoomXR
         float start;
         int frames,late;
         readonly float[] intervals=new float[2048];
-        int samples,windows,requested,queued,defaultPace;
+        int samples,windows,defaultPace;
+        int oldTarget,oldQueue,oldSync,oldAA;
+        bool oldBackground,oldSceneView,configured;
         readonly float[] drawn=new float[2048];
         int postCount,postLate,postFrame=-1,turnFrames;
         double lastPost;
@@ -108,23 +109,35 @@ namespace RoomXR
         }
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         static void Attach(){
-            if(Camera.main)Camera.main.gameObject.AddComponent<PreviewStats>();
+            var camera=Camera.main;
+            if(!camera || camera.TryGetComponent<PreviewStats>(out _))return;
+            var viewer=FindFirstObjectByType<GaussianViewer>();
+            if(!viewer || !viewer.cloud || viewer.mobilePass)return;
+            var loader=XRGeneralSettings.Instance?.Manager?.activeLoader;
+            if(!loader || loader.GetType().FullName!="Unity.XR.PICO.LivePreview.PXR_PTLoader")return;
+            camera.gameObject.AddComponent<PreviewStats>();
         }
         void Start(){
             head=GetComponent<Camera>();viewer=FindFirstObjectByType<GaussianViewer>();
+            if(!viewer || !viewer.cloud){enabled=false;return;}
+            oldTarget=Application.targetFrameRate;oldQueue=QualitySettings.maxQueuedFrames;
+            oldSync=QualitySettings.vSyncCount;oldAA=QualitySettings.antiAliasing;
+            oldBackground=Application.runInBackground;oldSceneView=viewer.drawInSceneView;
+            configured=true;
             Application.runInBackground=true;
             QualitySettings.vSyncCount=0;QualitySettings.antiAliasing=0;
             viewer.drawInSceneView=false;
             source=viewer.cloud;
             reduced=Prepare(viewer);
-            var args=File.ReadAllText("PreviewTiming.txt").Trim().Split(' ');
-            requested=int.Parse(args[0]);queued=int.Parse(args[1]);measure=args[2]=="1";
-            if(args[3]=="0"){
-                SubsystemManager.GetSubsystems(displays);
-                foreach(var d in displays)if(d.running)d.SetPreferredMirrorBlitMode(XRMirrorViewBlitMode.None);
-            }
+            // Only the optional diagnostic workspace supplies session overrides.
+            int requested=UnityEditor.SessionState.GetInt("RoomXR.Preview.Target",-1);
+            int queued=UnityEditor.SessionState.GetInt("RoomXR.Preview.Queue",1);
+            measure=UnityEditor.SessionState.GetBool("RoomXR.Preview.Measure",false);
+            SubsystemManager.GetSubsystems(displays);
+            foreach(var d in displays)if(d.running)
+                d.SetPreferredMirrorBlitMode(viewer.previewMirror?XRMirrorViewBlitMode.LeftEye:XRMirrorViewBlitMode.None);
             SetPacing(requested,queued);
-            defaultPace=int.Parse(args[4]);
+            defaultPace=viewer.previewHz;
             SetGate(measure?0:defaultPace);
             last=Time.realtimeSinceStartupAsDouble;
             Debug.Log($"LIVE_HOST batch={Application.isBatchMode} camera={head.enabled} active={Application.isFocused}");
@@ -133,12 +146,21 @@ namespace RoomXR
             Debug.Log($"LIVE_PLAY gpu={SystemInfo.graphicsDeviceName} cloud={viewer.cloud.Count} SH={Mathf.Min(viewer.cloud.Degree,viewer.shDegree)} mobile={viewer.mobilePass}");
         }
         void OnDestroy(){
+            if(!configured)return;
+            Application.targetFrameRate=oldTarget;QualitySettings.maxQueuedFrames=oldQueue;
+            QualitySettings.vSyncCount=oldSync;QualitySettings.antiAliasing=oldAA;
+            Application.runInBackground=oldBackground;
+            if(viewer){
+                viewer.previewPass=false;viewer.fastPreview=false;
+                viewer.drawInSceneView=oldSceneView;
+            }
             if(!reduced)return;
             if(viewer && viewer.stagedCloud==reduced)viewer.stagedCloud=source;
             if(viewer && viewer.cloud==reduced)viewer.Load(source,false);
             Destroy(reduced);
         }
         void LateUpdate(){
+            if(!viewer || !head)return;
             double now=Time.realtimeSinceStartupAsDouble;
             float ms=(float)((now-last)*1000);
             last=now;

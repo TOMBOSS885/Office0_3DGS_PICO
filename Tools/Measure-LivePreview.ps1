@@ -1,4 +1,4 @@
-param([string]$Log=(Join-Path $PSScriptRoot '..\Logs\LivePreview.log'),[int]$Last=10)
+param([string]$Log=(Join-Path $env:LOCALAPPDATA 'Unity\Editor\Editor.log'),[int]$Last=10)
 $ErrorActionPreference='Stop'
 if($Last -lt 1){throw 'Use -Last with a positive number of three-second intervals.'}
 $valid=$false

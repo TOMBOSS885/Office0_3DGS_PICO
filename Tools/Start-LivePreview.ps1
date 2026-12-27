@@ -17,6 +17,9 @@ $stage=Join-Path $root "Builds\$nameTag"
 $log=Join-Path $root "Logs\$nameTag.log"
 if(!(Test-Path -LiteralPath $UnityEditor -PathType Leaf)){throw 'Specify -UnityEditor with the full path to Unity.exe.'}
 if($Scene -notmatch '^Assets/Scenes/[\w-]+\.unity$' -or !(Test-Path -LiteralPath (Join-Path $root $Scene))){throw 'Expected a saved scene in Assets/Scenes.'}
+if(!$Plugin -and (Test-Path -LiteralPath (Join-Path $root 'Packages\com.unity.pico.livepreview\package.json'))){
+    $Plugin=Join-Path $root 'Packages\com.unity.pico.livepreview'
+}
 if(!$Plugin){
     $local=Join-Path $root 'UserSettings\LivePreviewPlugin.txt'
     if(Test-Path -LiteralPath $local){$Plugin=(Get-Content -LiteralPath $local -Encoding UTF8 -Raw).Trim()}
@@ -28,7 +31,7 @@ if($pkg.name -ne 'com.unity.pico.livepreview'){throw 'Expected the PICO Unity Li
 if(Test-Path -LiteralPath (Join-Path $stage 'Temp\UnityLockfile')){throw 'The LivePreview copy is already open. Use Play there, or close that copy before synchronizing again.'}
 foreach($folder in $stage,(Join-Path $root 'Logs')){[void](New-Item -Path $folder -ItemType Directory -Force)}
 foreach($name in 'Assets','Packages','ProjectSettings'){
-    & robocopy.exe (Join-Path $root $name) (Join-Path $stage $name) /E /R:2 /W:1 /NFL /NDL /NJH /NJS /NP /XJ
+    & robocopy.exe (Join-Path $root $name) (Join-Path $stage $name) /E /R:2 /W:1 /NFL /NDL /NJH /NJS /NP /XJ /XD com.unity.pico.livepreview
     if($LASTEXITCODE -ge 8){throw "Copy failed for $name"}
 }
 $manifest=Join-Path $stage 'Packages\manifest.json'
@@ -36,7 +39,6 @@ $settings=Get-Content -LiteralPath $manifest -Encoding UTF8 -Raw | ConvertFrom-J
 $settings.dependencies | Add-Member NoteProperty $pkg.name ('file:'+$Plugin.Replace('\','/')) -Force
 [IO.File]::WriteAllText($manifest, ($settings | ConvertTo-Json -Depth 20), [Text.UTF8Encoding]::new($false))
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'LivePreview\RoomLivePreview.cs') -Destination (Join-Path $stage 'Assets\Editor\RoomLivePreview.cs') -Force
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'LivePreview\PreviewStats.cs') -Destination (Join-Path $stage 'Assets\Office0\Runtime\PreviewStats.cs') -Force
 [IO.File]::WriteAllText((Join-Path $stage 'PreviewScene.txt'),$Scene)
 [IO.File]::WriteAllText((Join-Path $stage 'PreviewOpacity.txt'),$OpacityTarget.ToString([Globalization.CultureInfo]::InvariantCulture))
 [IO.File]::WriteAllText((Join-Path $stage 'PreviewTiming.txt'),"$TargetFps $QueueDepth $([int]$MeasurePacing.IsPresent) $([int]$Mirror.IsPresent) $PaceHz")

@@ -37,6 +37,13 @@ public static class RoomLivePreview
             Object.FindObjectsByType<Camera>(FindObjectsSortMode.None).Length!=1 ||
             Object.FindObjectsByType<AudioListener>(FindObjectsSortMode.None).Length!=1)
             throw new InvalidOperationException("Check the 3DGS asset, shader and XR rig.");
+        var timing=File.ReadAllText("PreviewTiming.txt").Trim().Split(' ');
+        viewer.previewOpacity=float.Parse(File.ReadAllText("PreviewOpacity.txt"),System.Globalization.CultureInfo.InvariantCulture);
+        viewer.previewHz=int.Parse(timing[4]);
+        viewer.previewMirror=timing[3]=="1";
+        SessionState.SetInt("RoomXR.Preview.Target",int.Parse(timing[0]));
+        SessionState.SetInt("RoomXR.Preview.Queue",int.Parse(timing[1]));
+        SessionState.SetBool("RoomXR.Preview.Measure",timing[2]=="1");
         viewer.drawInSceneView=false;
         Debug.Log($"LIVE_READY {SystemInfo.graphicsDeviceType} gpu={SystemInfo.graphicsDeviceName} loader={Provider} count={viewer.cloud.Count} SH={viewer.cloud.Degree}");
         if(Application.isBatchMode){

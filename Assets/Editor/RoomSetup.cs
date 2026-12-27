@@ -27,6 +27,23 @@ public class GaussianInspector : Editor
         var previous=v.cloud;
         DrawDefaultInspector();
         if(v.cloud!=previous&&v.cloud)RoomSetup.Use(v.cloud);
+#if UNITY_EDITOR_WIN
+        if(!Application.isBatchMode){
+            var xr=UnityEditor.XR.Management.XRGeneralSettingsPerBuildTarget.XRGeneralSettingsForBuildTarget(BuildTargetGroup.Standalone);
+            var loaders=xr?.Manager?.activeLoaders;
+            bool ready=xr && xr.InitManagerOnStart && loaders!=null && loaders.Count==1 && loaders[0] &&
+                       loaders[0].GetType().FullName=="Unity.XR.PICO.LivePreview.PXR_PTLoader";
+            if(!ready)
+                EditorGUILayout.HelpBox("串流需要在 XR Plug-in Management 的 PC 选项卡启用 Initialize XR on Startup 和 PICO Live Preview。",MessageType.Warning);
+            else if(SystemInfo.graphicsDeviceType!=GraphicsDeviceType.Direct3D11)
+                EditorGUILayout.HelpBox("请将 Windows 图形接口设为 Direct3D11 并重启 Unity。",MessageType.Warning);
+            else if(!Application.isPlaying)
+                EditorGUILayout.HelpBox("唤醒头显，确认 PICO Developer Center 已连接，点击顶部 ▶ 串流当前场景。参数在下次播放时生效。",MessageType.Info);
+            else if(v.previewPass)
+                EditorGUILayout.HelpBox("PICO Live Preview · "+SystemInfo.graphicsDeviceName+
+                    (v.previewMirror?" · 左眼镜像":" · 已关闭电脑镜像，Game 窗口可能为黑色")+"。请在 PICO Developer Center 确认接收状态。",MessageType.Info);
+        }
+#endif
         if(v.cloud)EditorGUILayout.HelpBox($"{v.cloud.Count:N0} 个高斯 · SH {v.cloud.Degree} 阶 · 局部尺寸 {v.cloud.Bounds.size:F2}",MessageType.None);
     }
 }

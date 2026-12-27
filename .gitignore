@@ -115,6 +115,9 @@ InitTestScene*.unity*
 
 # Local headset captures, private signing material and Android products.
 /Evidence/
+# PICO's locally installed Live Preview SDK. Keep native binaries and vendor
+# sources on this machine, just like the local Android build workspace.
+/Packages/com.unity.pico.livepreview/
 *.keystore
 *.jks
 *.apk
