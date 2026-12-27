@@ -8,6 +8,7 @@ param(
     [ValidateSet(1,2)][int]$QueueDepth=1,
     [switch]$MeasurePacing,
     [switch]$FixedLod,
+    [switch]$SkipFixedCopies,
     [switch]$CheckMemoryOnly,
     [switch]$Mirror,
     [switch]$ConfigureOnly
@@ -60,11 +61,24 @@ Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'LivePreview\RoomLivePreview.cs'
 $arguments=@('-projectPath',('"'+$stage+'"'),'-buildTarget','Win64','-force-d3d11','-logFile',('"'+$log+'"'),'-executeMethod','RoomLivePreview.Open')
 if($ConfigureOnly){$arguments+=@('-batchmode','-quit')}
 if($FixedLod){$arguments+='-fixedLod'}
+if($SkipFixedCopies){$arguments+='-skipFixedCopies'}
 $window=if($ConfigureOnly){'Hidden'}else{'Normal'}
 Assert-PreviewMemory
 $proc=Start-Process -FilePath $UnityEditor -ArgumentList $arguments -WindowStyle $window -PassThru
 Write-Output "PICO Live Preview $($pkg.version) | Unity PID $($proc.Id) | $log"
 if($ConfigureOnly){
-    $proc.WaitForExit()
+    # Only the disposable batch process launched above can be stopped here.
+    # Never terminate an interactive editor, a PDC session or another user's job.
+    $minimum=[double]::PositiveInfinity
+    while(!$proc.WaitForExit(350)){
+        $os=Get-CimInstance -ClassName Win32_OperatingSystem -Property FreeVirtualMemory,FreePhysicalMemory
+        $free=[double]$os.FreeVirtualMemory/1MB
+        $minimum=[Math]::Min($minimum,$free)
+        if($free -lt 5 -or $os.FreePhysicalMemory -lt (3*1MB)){
+            if(!$proc.HasExited){$proc.Kill();$proc.WaitForExit()}
+            throw 'Low memory. Stopped the disposable batch test before further allocations.'
+        }
+    }
+    Write-Output ('Minimum sampled commit headroom: {0:N2} GiB.' -f $minimum)
     if($proc.ExitCode -ne 0){throw "Unity error $($proc.ExitCode). Check $log"}
 }

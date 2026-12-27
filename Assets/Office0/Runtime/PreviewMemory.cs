@@ -1,0 +1,90 @@
+#if UNITY_EDITOR_WIN
+using System;
+using System.Runtime.InteropServices;
+using UnityEditor;
+using UnityEngine;
+
+namespace RoomXR
+{
+    // Windows commit headroom can be exhausted even with several GiB of RAM free.
+    public static class PreviewMemory
+    {
+        const ulong GiB=1UL<<30;
+        [StructLayout(LayoutKind.Sequential)]
+        struct PerformanceInfo
+        {
+            public uint Size;
+            public UIntPtr Committed,Limit,Peak,Physical,Available,Cache,Kernel,Paged,NonPaged,PageSize;
+            public uint Handles,Processes,Threads;
+        }
+
+        [DllImport("psapi.dll", SetLastError=true)]
+        static extern bool GetPerformanceInfo(out PerformanceInfo info,uint size);
+        static readonly uint InfoSize=(uint)Marshal.SizeOf<PerformanceInfo>();
+        static double nextCheck;
+        static bool low;
+        static bool stopping;
+        public static bool Read(out ulong commit,out ulong ram){
+            commit=ram=0;
+            if(!GetPerformanceInfo(out var info,InfoSize))return false;
+            ulong limit=info.Limit.ToUInt64(),used=info.Committed.ToUInt64(),page=info.PageSize.ToUInt64();
+            if(page==0||limit==0)return false;
+            commit=(limit>used?limit-used:0)*page;
+            ram=info.Available.ToUInt64()*page;
+            return true;
+        }
+
+        public static bool Enough(ulong commit,ulong ram,ulong extra){
+            return PreviewPolicy.Enough(commit,ram,extra);
+        }
+
+        public static bool Check(string phase,long extraBytes=0){
+            if(!Read(out ulong commit,out ulong ram)){
+                Debug.LogError("无法读取 Windows 内存状态，已暂停大模型加载。");
+                return false;
+            }
+            if(Enough(commit,ram,(ulong)Math.Max(0,extraBytes)))return true;
+            Debug.LogWarning($"3DGS 已暂停{phase}。系统剩余提交额度 {commit/(double)GiB:F1} GiB，可用内存 {ram/(double)GiB:F1} GiB。请释放内存后再试。");
+            return false;
+        }
+
+        [InitializeOnLoadMethod]
+        static void Register(){
+            if(AssetDatabase.IsAssetImportWorkerProcess()||Application.isBatchMode)return;
+            EditorApplication.playModeStateChanged-=OnPlayState;
+            EditorApplication.playModeStateChanged+=OnPlayState;
+        }
+        static void OnPlayState(PlayModeStateChange state){
+            if(state==PlayModeStateChange.EnteredEditMode){stopping=false;return;}
+            if(state!=PlayModeStateChange.ExitingEditMode)return;
+            var viewer=UnityEngine.Object.FindFirstObjectByType<GaussianViewer>();
+            if(!viewer || !viewer.cloud)return;
+            long bytes=(long)viewer.cloud.Count*(viewer.cloud.Words*4+16);
+            if(!Check("播放",2*bytes+(long)GiB)){
+                viewer.SuspendForMemory();
+                EditorApplication.isPlaying=false;
+            }
+        }
+
+        public static bool CanRender(GaussianViewer viewer){
+            if(stopping)return false;
+            double now=EditorApplication.timeSinceStartup;
+            if(now>=nextCheck){
+                nextCheck=now+.5;
+                low=!Check("渲染");
+            }
+            if(!low)return true;
+            viewer.SuspendForMemory();
+            if(Application.isBatchMode)throw new InvalidOperationException("Low Windows memory during preview.");
+            if(Application.isPlaying){
+                stopping=true;
+                EditorApplication.delayCall+=()=>{
+                    if(EditorApplication.isPlaying)EditorApplication.isPlaying=false;
+                    stopping=false;
+                };
+            }
+            return false;
+        }
+    }
+}
+#endif

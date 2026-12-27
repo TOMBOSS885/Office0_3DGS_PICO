@@ -49,9 +49,15 @@ public static class RoomLivePreview
         viewer.drawInSceneView=false;
         Debug.Log($"LIVE_READY {SystemInfo.graphicsDeviceType} gpu={SystemInfo.graphicsDeviceName} loader={Provider} count={viewer.cloud.Count} SH={viewer.cloud.Degree}");
         if(Application.isBatchMode){
+            if(!PreviewMemory.Read(out var commit,out var ram) || !PreviewMemory.Enough(commit,ram,0)
+               || PreviewMemory.Enough(512UL<<20,16UL<<30,0) || PreviewMemory.Enough(16UL<<30,512UL<<20,0)
+               || !PreviewMemory.Enough(8UL<<30,6UL<<30,1UL<<30))
+                throw new InvalidOperationException("Memory preflight failed");
+            Debug.Log($"LIVE_MEMORY freeCommitMiB={commit>>20} availableRamMiB={ram>>20}");
             viewer.previewPass=true;
             RoomCheck.Capture(viewer,Camera.main,"full");
-            if(viewer.dynamicLod && viewer.cloud.Count>=500000 && viewer.previewOpacity>0){
+            if(viewer.dynamicLod && viewer.cloud.Count>=500000 && viewer.previewOpacity>0 &&
+                Array.IndexOf(Environment.GetCommandLineArgs(),"-skipFixedCopies")<0){
                 var original=viewer.cloud;
                 bool aligned=original==viewer.stagedCloud;
                 float threshold=viewer.previewOpacity;

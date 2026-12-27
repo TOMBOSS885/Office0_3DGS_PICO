@@ -66,6 +66,15 @@ namespace RoomXR
         [System.NonSerialized] public float lodPressure=.35f;
         [System.NonSerialized] public bool usesEyeGaze;
         PreviewLod lod;
+        // 4096 quads fit a 16-bit index buffer. Shader maps instances to
+        // consecutive slices of the same back-to-front order.
+        const int QuadsPerBlock=PreviewPolicy.BlockSize;
+        double retryBindAt;
+        internal void SuspendForMemory(){
+            Release();
+            retryBindAt=UnityEditor.EditorApplication.timeSinceStartup+10;
+            Status="3DGS · 内存不足，暂停绘制";
+        }
         public int FocusCount { get; private set; }
         public int LodUpdates { get; private set; }
 #endif
@@ -162,12 +171,30 @@ namespace RoomXR
         }
         void Bind(){
             Release();
+#if UNITY_EDITOR_WIN
+            long uploadBytes=(long)cloud.Count*(cloud.Words*4+16+48);
+            if(!PreviewMemory.Check("上传",uploadBytes)){
+                SuspendForMemory();
+                if(Application.isBatchMode)throw new InvalidOperationException(Status);
+                return;
+            }
+#endif
+            try{BindBuffers();}
+            catch{
+                Release();
+#if UNITY_EDITOR_WIN
+                retryBindAt=UnityEditor.EditorApplication.timeSinceStartup+10;
+#endif
+                throw;
+            }
+        }
+        void BindBuffers(){
             bound=cloud;
             if(!shader||!shader.isSupported){Status="Shader not supported";Debug.LogError(Status,this);return;}
             int n=cloud.Count;
             xyz=new NativeArray<float4>(n,Allocator.Persistent,NativeArrayOptions.UninitializedMemory);
             var positions=cloud.Centers;
-            for(int i=0;i<n;++i){var p=positions[i];xyz[i]=new float4(p.x,p.y,p.z,p.w);}
+            xyz.Reinterpret<Vector4>(16).CopyFrom(positions);
             keys=new NativeArray<int>(n,Allocator.Persistent,NativeArrayOptions.UninitializedMemory);
             bins=new NativeArray<int>(16384,Allocator.Persistent);
             centers=new GraphicsBuffer(GraphicsBuffer.Target.Structured,n,16);
@@ -187,11 +214,21 @@ namespace RoomXR
             if(lodActive && previewPass && !mobilePass && n<=PreviewLod.MaxCount){
                 lod=new PreviewLod(cloud);
                 mat.EnableKeyword("ROOM_LOD");
+                var block=new ushort[QuadsPerBlock*6];
+                for(int i=0;i<QuadsPerBlock;i++){
+                    int k=6*i,b=4*i;
+                    block[k]=(ushort)b;block[k+1]=(ushort)(b+1);block[k+2]=(ushort)(b+2);
+                    block[k+3]=(ushort)(b+2);block[k+4]=(ushort)(b+1);block[k+5]=(ushort)(b+3);
+                }
+                quadIndices=new GraphicsBuffer(GraphicsBuffer.Target.Index,block.Length,2);
+                quadIndices.SetData(block);
+                mat.SetInt("_BlockSize",QuadsPerBlock);
+                Debug.Log($"LIVE_BUFFERS quadIndexBytes={block.Length*2} lodAttributeBytes={lod.AttributeBytes}");
             }
 #endif
             if(mobilePass)mat.EnableKeyword("ROOM_MOBILE");
-            if(mobilePass||previewPass){
-                if(previewPass && !mobilePass && !mat.IsKeywordEnabled("ROOM_LOD"))mat.EnableKeyword("ROOM_PREVIEW");
+            if((mobilePass||previewPass) && quadIndices==null){
+                if(previewPass && !mobilePass)mat.EnableKeyword("ROOM_PREVIEW");
                 quadIndices=new GraphicsBuffer(GraphicsBuffer.Target.Index,checked(n*6),4);
                 var ids=scratch.Length>=6?scratch:new uint[6];
                 for(int first=0;first<n;first+=ids.Length/6){
@@ -245,6 +282,9 @@ namespace RoomXR
             if(!isActiveAndEnabled || (!scene && cam.cameraType!=CameraType.Game) || (scene&&!drawInSceneView))return;
             if((cam.cullingMask&(1<<gameObject.layer))==0)return;
             if(!cloud){if(bound)Release();return;}
+#if UNITY_EDITOR_WIN
+            if(UnityEditor.EditorApplication.timeSinceStartup<retryBindAt || !PreviewMemory.CanRender(this))return;
+#endif
             if(bound!=cloud|| (mat&&mat.shader!=shader))Bind();
             if(!mat)return;
             var view=scene?(editor??=new View(cloud.Count)):(game??=new View(cloud.Count));
@@ -326,6 +366,13 @@ namespace RoomXR
             b.Expand(.5f);
             var rp=new RenderParams(mat){camera=cam,worldBounds=b,matProps=props,layer=gameObject.layer,
                  shadowCastingMode=ShadowCastingMode.Off,receiveShadows=false,lightProbeUsage=LightProbeUsage.Off};
+#if UNITY_EDITOR_WIN
+            if(lod!=null){
+                props.SetInt("_OrderCount",view.count);
+                int instances=PreviewPolicy.Instances(view.count);
+                Graphics.RenderPrimitivesIndexed(rp,MeshTopology.Triangles,quadIndices,QuadsPerBlock*6,0,instances);
+            }else
+#endif
             if(quadIndices!=null)Graphics.RenderPrimitivesIndexed(rp,MeshTopology.Triangles,quadIndices,view.count*6,0,1);
             else Graphics.RenderPrimitives(rp,MeshTopology.Triangles,view.count*6,1);
         }

@@ -60,7 +60,7 @@ namespace RoomXR
         readonly List<XRDisplaySubsystem> displays=new List<XRDisplaySubsystem>();
         GaussianViewer viewer;
         Camera head;
-        float start;
+        float start,warmupUntil;
         int frames,late;
         readonly float[] intervals=new float[2048];
         int samples,windows,defaultPace;
@@ -80,6 +80,7 @@ namespace RoomXR
                 float ms=(float)((now-lastPost)*1000);
                 drawn[postCount++]=ms;
                 if(ms>21f)postLate++;
+                if(viewer && viewer.lodActive && viewer.adaptiveLod && now>=warmupUntil)feedback.Render(ms,pace);
                 if(Quaternion.Angle(lastLook,head.transform.rotation)>.1f)turnFrames++;
             }
             lastPost=now;lastLook=head.transform.rotation;
@@ -90,8 +91,7 @@ namespace RoomXR
         double due;
         readonly List<InputDevice> trackers=new List<InputDevice>();
         float nextScan;
-        int feedbackFrames,stable,slow;
-        float feedbackTime,motionReserve;
+        PreviewFeedback feedback;
         Quaternion lastHead;
         bool havePose;
         bool TryGaze(out Vector3 ray){
@@ -128,27 +128,8 @@ namespace RoomXR
             var pose=head.transform.rotation;
             float speed=havePose && ms<100f?Quaternion.Angle(lastHead,pose)*1000f/ms:0;
             lastHead=pose;havePose=true;
-            // Hold a little margin across a turn from an empty wall to a dense view.
-            // Keep the focus cone at full quality and do not touch the camera pose.
-            float reserve=.68f*Mathf.SmoothStep(0f,1f,Mathf.InverseLerp(10f,55f,speed));
-            motionReserve=Mathf.MoveTowards(motionReserve,reserve,(reserve>motionReserve ? .006f : .00045f)*ms);
-            if(Time.realtimeSinceStartup-start<2f || ms>100f)return;
-            if(motionReserve>viewer.lodPressure+.04f)
-                viewer.lodPressure=Mathf.Min(motionReserve,viewer.lodPressure+.06f);
-            float target=1000f/pace;
-            feedbackTime+=ms;feedbackFrames++;
-            if(ms>target*1.5f)slow++;
-            if(feedbackTime<250f)return;
-            float ratio=feedbackTime/(target*feedbackFrames);
-            float load=viewer.lodPressure;
-            if(ratio>1.04f || slow>=2){
-                stable=0;
-                load+=ratio>1.15f ? .12f : .06f;
-            }else if(ratio<1.008f && slow==0){
-                if(++stable>=5){load=Mathf.Max(motionReserve,load-.035f);stable=0;}
-            }else stable=0;
-            viewer.lodPressure=Mathf.Clamp01(load);
-            feedbackTime=0;feedbackFrames=slow=0;
+            if(Time.realtimeSinceStartup>=warmupUntil)
+                viewer.lodPressure=feedback.Tick(ms,pace,speed,viewer.lodPressure);
         }
         void SetGate(int hz){
             pace=hz;
@@ -190,6 +171,12 @@ namespace RoomXR
         void Start(){
             head=GetComponent<Camera>();viewer=FindFirstObjectByType<GaussianViewer>();
             if(!viewer || !viewer.cloud){enabled=false;return;}
+            if(!PreviewMemory.Check("串流初始化",(long)viewer.cloud.Count*(16+viewer.cloud.Words*4+48))){
+                viewer.SuspendForMemory();
+                enabled=false;
+                UnityEditor.EditorApplication.isPlaying=false;
+                return;
+            }
             oldTarget=Application.targetFrameRate;oldQueue=QualitySettings.maxQueuedFrames;
             oldSync=QualitySettings.vSyncCount;oldAA=QualitySettings.antiAliasing;
             oldBackground=Application.runInBackground;oldSceneView=viewer.drawInSceneView;
@@ -213,6 +200,7 @@ namespace RoomXR
             Debug.Log($"LIVE_HOST batch={Application.isBatchMode} camera={head.enabled} active={Application.isFocused}");
             Debug.Log($"LIVE_TEST fast={viewer.fastPreview}");
             start=Time.realtimeSinceStartup;
+            warmupUntil=start+2f;
             Debug.Log($"LIVE_PLAY gpu={SystemInfo.graphicsDeviceName} cloud={viewer.cloud.Count} SH={Mathf.Min(viewer.cloud.Degree,viewer.shDegree)} mobile={viewer.mobilePass}");
         }
         void OnDestroy(){

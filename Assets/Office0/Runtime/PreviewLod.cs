@@ -13,10 +13,11 @@ namespace RoomXR
     // of source IDs and a private histogram. Prefix sums preserve depth ties.
     internal sealed class PreviewLod : IDisposable
     {
-        public const int MaxCount=1<<22;
+        public const int MaxCount=PreviewPolicy.MaxCount;
         const int BinCount=16384;
         readonly int blocks;
-        NativeArray<float2> attributes; // local sigma proxy, stable sampling rank
+        NativeArray<ushort> scales; // retain the original binary16 projection scale
+        public int AttributeBytes=>scales.Length*2;
         NativeArray<int> hist,focus;
         public int FocusCount=>focus[0];
 
@@ -24,23 +25,16 @@ namespace RoomXR
             blocks=math.clamp((cloud.Count+131071)/131072,1,32);
             hist=new NativeArray<int>(blocks*BinCount,Allocator.Persistent);
             focus=new NativeArray<int>(blocks,Allocator.Persistent);
-            attributes=new NativeArray<float2>(cloud.Count,Allocator.Persistent,NativeArrayOptions.UninitializedMemory);
+            scales=new NativeArray<ushort>(cloud.Count,Allocator.Persistent,NativeArrayOptions.UninitializedMemory);
             int stride=cloud.Words*4;
             var bytes=cloud.Packed;
             for(int i=0;i<cloud.Count;i++){
                 int k=(i+1)*stride-4;
-                float sigma=Mathf.HalfToFloat((ushort)(bytes[k]|(bytes[k+1]<<8)));
-                uint r=(uint)i+1;
-                unchecked{
-                    r=(r^(r>>16))*0x7feb352du;
-                    r=(r^(r>>15))*0x846ca68bu;
-                    r^=r>>16;
-                }
-                attributes[i]=new float2(sigma,(r>>8)*(1f/16777216));
+                scales[i]=(ushort)(bytes[k]|(bytes[k+1]<<8));
             }
         }
         public void Dispose(){
-            if(attributes.IsCreated)attributes.Dispose();
+            if(scales.IsCreated)scales.Dispose();
             if(hist.IsCreated)hist.Dispose();
             if(focus.IsCreated)focus.Dispose();
         }
@@ -52,7 +46,7 @@ namespace RoomXR
             float inner=math.tan(math.radians(options.y));
             float band=math.lerp(.40f,.135f,pressure);
             var classify=new Classify{
-                xyz=xyz,attrs=attributes,keys=keys,hist=hist,focus=focus,span=span,
+                xyz=xyz,scales=scales,keys=keys,hist=hist,focus=focus,span=span,
                 x=(float4)view.GetRow(0),y=(float4)view.GetRow(1),z=-(float4)view.GetRow(2),
                 frustum=frustum,depth=depth,cutoff=cutoff,
                 axis=new float2(ray.x,ray.y)/math.max(.25f,ray.z),
@@ -66,11 +60,13 @@ namespace RoomXR
             return new Limit{result=result,counts=counts,budget=budget}.Schedule(scatter);
         }
 
-        [BurstCompile(FloatMode=FloatMode.Fast)]
+        // Avoid switching float implementations between the first and later
+        // frames: even tiny depth-key changes can flip transparent overlaps.
+        [BurstCompile(FloatMode=FloatMode.Fast,CompileSynchronously=true)]
         struct Classify:IJobParallelFor
         {
             [ReadOnly] public NativeArray<float4> xyz;
-            [ReadOnly] public NativeArray<float2> attrs;
+            [ReadOnly] public NativeArray<ushort> scales;
             [NativeDisableParallelForRestriction] public NativeArray<int> keys,hist;
             public NativeArray<int> focus;
             public int span;
@@ -82,36 +78,30 @@ namespace RoomXR
                 for(int j=0;j<BinCount;j++)hist[baseBin+j]=0;
                 int core=0;
                 for(int i=first;i<end;i++){
-                    keys[i]=-1;
                     float4 a=xyz[i],p=new float4(a.xyz,1);
                     float d=math.dot(p,z);
-                    if(a.w<cutoff || d<frustum.z || d>frustum.w)continue;
+                    if(a.w<cutoff || d<frustum.z || d>frustum.w){keys[i]=-1;continue;}
                     float2 xy=new float2(math.dot(p,x),math.dot(p,y));
-                    if(math.any(math.abs(xy)>frustum.xy*d+.22f))continue;
-                    float2 data=attrs[i];
+                    if(math.any(math.abs(xy)>frustum.xy*d+.22f)){keys[i]=-1;continue;}
+                    float sigma=math.f16tof32(scales[i]);
                     float inv=1f/d;
-                    float px=data.x*pixels*inv;
+                    float px=sigma*pixels*inv;
                     // Protect splats overlapping the inner cone, including the
                     // two eyes' lateral offsets. Use the same selection in both eyes.
-                    float dist=math.length(xy*inv-axis)-math.min(.09f,(1.6f*data.x*worldScale+.033f)*inv);
-                    float fade=math.saturate((dist-inner)*invBand);
-                    fade=fade*fade*(3f-2f*fade);
+                    float distance2=math.lengthsq(xy*inv-axis);
+                    float margin=math.min(.09f,(1.6f*sigma*worldScale+.033f)*inv);
+                    float radius=inner+margin;
                     int meta=0;
-                    if(fade==0f)core++;
+                    if(distance2<=radius*radius)core++;
                     else{
+                        float fade=math.saturate((math.sqrt(distance2)-margin-inner)*invBand);
+                        fade=fade*fade*(3f-2f*fade);
                         // Large projected details retain more samples. Very small,
                         // faint peripheral splats get a higher sampling threshold.
                         float importance=math.saturate(px*.23f);
                         float t=math.min(.48f,outer*fade*(1.23f-.26f*importance));
-                        if(a.w<t){
-                            float prob=a.w/t;
-                            float width=math.min(.14f*prob,1f-prob);
-                            if(data.y>=prob+width)continue;
-                            float weight=math.saturate(.5f+(prob-data.y)/math.max(2f*width,1e-7f));
-                            int alpha=(int)math.round(t*weight*255f);
-                            if(alpha==0)continue;
-                            meta=alpha;
-                        }
+                        meta=PreviewPolicy.Alpha(i,a.w,t);
+                        if(meta<0){keys[i]=-1;continue;}
                         meta|=((int)math.round(fade*7f))<<7;
                     }
                     int key=math.clamp((int)(depth.x-d*depth.y),0,BinCount-1);
@@ -122,7 +112,7 @@ namespace RoomXR
             }
         }
 
-        [BurstCompile]
+        [BurstCompile(CompileSynchronously=true)]
         struct Prefix:IJob
         {
             public NativeArray<int> hist,focus,counts;
@@ -137,7 +127,7 @@ namespace RoomXR
             }
         }
 
-        [BurstCompile]
+        [BurstCompile(CompileSynchronously=true)]
         struct Scatter:IJobParallelFor
         {
             [ReadOnly] public NativeArray<int> keys;
@@ -151,7 +141,7 @@ namespace RoomXR
                     if(key<0)continue;
                     int slot=block*BinCount+(key>>10);
                     // 22-bit ID, 7-bit compensated opacity (zero = original), 3-bit fade.
-                    result[hist[slot]++]=(uint)i|((uint)(key&1023)<<22);
+                    result[hist[slot]++]=PreviewPolicy.Pack(i,key);
                 }
             }
         }

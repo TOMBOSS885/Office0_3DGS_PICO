@@ -24,7 +24,12 @@ Shader "Office0/Stereo Gaussian"
             float4x4 _CloudToWorld, _WorldToCloud;
             float _Bands, _Footprint, _Radius;
             uint _Words;
+            #if defined(ROOM_LOD)
+            uint _OrderCount, _BlockSize;
+            struct InVertex { uint vid : SV_VertexID; uint instanceID : SV_InstanceID; };
+            #else
             struct InVertex { uint vid : SV_VertexID; UNITY_VERTEX_INPUT_INSTANCE_ID };
+            #endif
             struct Pixels {
                 float4 vertex : SV_POSITION;
                 float2 uv : TEXCOORD0;
@@ -65,11 +70,19 @@ Shader "Office0/Stereo Gaussian"
             }
             Pixels Vert(InVertex input) {
                 Pixels o;
+                #if !defined(ROOM_LOD) || defined(UNITY_STEREO_INSTANCING_ENABLED)
                 UNITY_SETUP_INSTANCE_ID(input);
+                #endif
                 UNITY_INITIALIZE_OUTPUT(Pixels,o);
                 UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(o);
                 #if defined(ROOM_LOD)
-                uint entry=_Order[input.vid>>2u];
+                uint block=input.instanceID;
+                #if defined(UNITY_STEREO_INSTANCING_ENABLED)
+                block>>=1u;
+                #endif
+                uint slot=block*_BlockSize+(input.vid>>2u);
+                if(slot>=_OrderCount){o.vertex=float4(2,2,2,1);return o;}
+                uint entry=_Order[slot];
                 uint id=entry&0x3fffffu;
                 uint alphaCode=(entry>>22u)&127u;
                 float fade=float(entry>>29u)*(1./7.);
