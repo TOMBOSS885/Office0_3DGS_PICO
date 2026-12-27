@@ -30,6 +30,8 @@ namespace RoomXR
         [Range(.02f,.45f)] public float mobileDiscard=.115f;
         [Tooltip("Keep high-contrast cells unmerged. 0 disables this detail pass.")]
         [Range(0,.3f)] public float detailThreshold=.067f;
+        [Tooltip("Limit the extra splats used by high-contrast cells. 0 keeps all eligible cells.")]
+        [Min(0)] public int detailBudget;
         [Range(1f,1.4f)] public float mergedSpread=1.09f;
         [Tooltip("Limit oversized Gaussian axes before merging. 0 keeps the original size.")]
         [Min(0)] public float mobileScaleLimit;
@@ -202,7 +204,13 @@ namespace RoomXR
             var b=SceneBounds;float span=b.extents.magnitude+.01f;
             float mid=Vector3.Dot(b.center-cam.transform.position,cam.transform.forward);
             var state=wc;state.SetRow(3,new Vector4(mx,my,cam.nearClipPlane,cam.farClipPlane));
-            if(!state.Equals(view.last)||view.budget!=splatBudget||view.cutoff!=opacityCutoff){
+            // Tiny head movements still use the current stereo matrices. The order
+            // depends only on direction. Keep a frustum margin for small translations.
+            bool reuse=mobilePass && view.count>0 && view.last.GetRow(3)==state.GetRow(3)
+                && ((Vector3)view.last.GetRow(2)-(Vector3)state.GetRow(2)).sqrMagnitude<0.00005f
+                && ((Vector3)view.last.GetRow(0)-(Vector3)state.GetRow(0)).sqrMagnitude<0.00005f
+                && ((Vector3)view.last.GetColumn(3)-(Vector3)state.GetColumn(3)).sqrMagnitude<0.0001f;
+            if((!reuse && !state.Equals(view.last))||view.budget!=splatBudget||view.cutoff!=opacityCutoff){
                 float scale=(bins.Length-1)/(2*span);
                 var sort=new Sort{xyz=xyz,keys=keys,bins=bins,result=view.indices,
                     x=Row(wc,0),y=Row(wc,1),z=-Row(wc,2),near=cam.nearClipPlane,far=cam.farClipPlane,

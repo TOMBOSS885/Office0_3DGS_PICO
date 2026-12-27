@@ -48,7 +48,7 @@ public static class RoomAndroidBuild
             Debug.Log($"ROOM_SELECTED {scenes[0]} source={AssetDatabase.GetAssetPath(old)} count={old.Count} SH={old.Degree}");
             if(!string.IsNullOrEmpty(selected)) RoomCheck.Capture(viewer,Camera.main,"selected-full");
             bool staged=old==viewer.stagedCloud;
-            var lite=MobileGaussianLod.Bake(old,viewer.mobileCellWidth,viewer.mobileDiscard,viewer.mergedSpread,viewer.detailThreshold,viewer.mobileScaleLimit);
+            var lite=MobileGaussianLod.Bake(old,viewer.mobileCellWidth,viewer.mobileDiscard,viewer.mergedSpread,viewer.detailThreshold,viewer.mobileScaleLimit,viewer.detailBudget);
             const string generated="Assets/__RoomMobile.asset";
             var cached=AssetDatabase.LoadAssetAtPath<GaussianCloud>(generated);
             if(cached){

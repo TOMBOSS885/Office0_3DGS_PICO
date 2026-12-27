@@ -33,7 +33,7 @@ namespace RoomXR
                 ++count;
             }
         }
-        public static GaussianCloud Bake(GaussianCloud input,float cellSize,float discard,float spread,float detailThreshold,float scaleLimit=0)
+        public static GaussianCloud Bake(GaussianCloud input,float cellSize,float discard,float spread,float detailThreshold,float scaleLimit=0,int detailBudget=0)
         {
             if(!input || cellSize<=0)throw new ArgumentException("Expected cloud and positive cell width");
             var bin=new Dictionary<Vector3Int,Cell>();
@@ -63,8 +63,19 @@ namespace RoomXR
             // screen textures). The allocation and the final pass use identical keys.
             int total=bin.Count;
             var detail=new HashSet<Vector3Int>();
-            foreach(var pair in bin)if(pair.Value.Detailed(detailThreshold)){
-                total+=pair.Value.count-1;detail.Add(pair.Key);
+            var candidates=new List<Vector3Int>();
+            foreach(var pair in bin)if(pair.Value.Detailed(detailThreshold))candidates.Add(pair.Key);
+            if(detailBudget>0){
+                // Spend the detail budget on distinctive edges first. Do not
+                // expand huge noisy cells at the expense of every other region.
+                float Score(Cell cell)=>Mathf.Max(0,cell.colourSecondMoment/cell.sum-(cell.col/cell.sum).sqrMagnitude)
+                    *(1-cell.transparency)/Mathf.Sqrt(cell.count);
+                candidates.Sort((a,b)=>Score(bin[b]).CompareTo(Score(bin[a])));
+            }
+            foreach(var key in candidates){
+                int extra=bin[key].count-1;
+                if(detailBudget>0 && total-bin.Count+extra>detailBudget)continue;
+                total+=extra;detail.Add(key);
             }
             var centers=new Vector4[total];
             // Degree zero, six covariance coefficients and three SH coefficients + scale.

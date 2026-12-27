@@ -411,13 +411,14 @@ MonoBehaviour:
   splatBudget: 0
   drawInSceneView: 1
   autoFrameNewFiles: 0
-  mobileCellWidth: 0.059
-  mobileDiscard: 0.03
-  mobileEyeScale: 0.9
-  mergedSpread: 1.03
-  detailThreshold: 0
-  mobileScaleLimit: 0.048
-  renderRadius: 2.05
+  mobileCellWidth: 0.054
+  mobileDiscard: 0.039
+  mobileEyeScale: 0.99
+  mergedSpread: 1.0
+  detailThreshold: 0.14
+  detailBudget: 29000
+  mobileScaleLimit: 0.042
+  renderRadius: 1.83
   stagedCloud: {fileID: -4216044325564689860, guid: fbe5cadba6a61f74aa788c0a9787b12f, type: 3}
   exampleAlignment: {fileID: 197687609}
 --- !u!4 &364120613

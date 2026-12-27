@@ -90,6 +90,8 @@ Shader "Office0/Stereo Gaussian"
                 float2 radii=min(float2(310,310),sqrt(max(float2(.3,.3),float2(tr+gap,tr-gap))))*_Footprint;
                 float2 axis=abs(xy)<1.e-6 ? (xx>=yy?float2(1,0):float2(0,1)) : normalize(float2(xy,tr+gap-xx));
                 #if defined(ROOM_MOBILE)
+                // Bound fragment work of near-camera floaters in both eyes.
+                radii=min(radii,float2(54.,54.));
                 float2 uv=(float2(input.vid&1u,(input.vid>>1u)&1u)*2.-1.)*_Radius;
                 #else
                 uint k=input.vid%6u;
