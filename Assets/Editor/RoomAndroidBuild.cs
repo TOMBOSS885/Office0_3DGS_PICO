@@ -22,6 +22,13 @@ public static class RoomAndroidBuild
         if(string.IsNullOrEmpty(path)||!Path.IsPathRooted(path))throw new Exception("Set ROOM_APK_OUTPUT");
         Directory.CreateDirectory(Path.GetDirectoryName(path));
         var scenes=EditorBuildSettings.scenes.Where(s=>s.enabled).Select(s=>s.path).ToArray();
+        string selected=Environment.GetEnvironmentVariable("ROOM_SCENE");
+        if(!string.IsNullOrEmpty(selected)){
+            if(!AssetDatabase.LoadAssetAtPath<SceneAsset>(selected))throw new Exception("Invalid selected scene");
+            scenes=new[]{selected};
+            PlayerSettings.productName=Environment.GetEnvironmentVariable("ROOM_PRODUCT");
+            PlayerSettings.SetApplicationIdentifier(NamedBuildTarget.Android,Environment.GetEnvironmentVariable("ROOM_PACKAGE"));
+        }
         if(scenes.Length<1)throw new Exception("No enabled scenes");
         EditorSceneManager.OpenScene(scenes[0]);
         var pico=PXR_ProjectSetting.GetProjectConfig();
@@ -38,8 +45,10 @@ public static class RoomAndroidBuild
         if(!viewer || !viewer.cloud || !viewer.shader)throw new Exception("Missing Gaussian scene or shader");
         if(viewer.mobileCellWidth>0){
             var old=viewer.cloud;
+            Debug.Log($"ROOM_SELECTED {scenes[0]} source={AssetDatabase.GetAssetPath(old)} count={old.Count} SH={old.Degree}");
+            if(!string.IsNullOrEmpty(selected)) RoomCheck.Capture(viewer,Camera.main,"selected-full");
             bool staged=old==viewer.stagedCloud;
-            var lite=MobileGaussianLod.Bake(old,viewer.mobileCellWidth,viewer.mobileDiscard,viewer.mergedSpread,viewer.detailThreshold);
+            var lite=MobileGaussianLod.Bake(old,viewer.mobileCellWidth,viewer.mobileDiscard,viewer.mergedSpread,viewer.detailThreshold,viewer.mobileScaleLimit);
             const string generated="Assets/__RoomMobile.asset";
             var cached=AssetDatabase.LoadAssetAtPath<GaussianCloud>(generated);
             if(cached){
@@ -49,7 +58,7 @@ public static class RoomAndroidBuild
             viewer.cloud=lite; viewer.stagedCloud=staged?lite:null;
             viewer.mobilePass=true;
             var walk=UnityEngine.Object.FindFirstObjectByType<RoomNavigation>();
-            if(walk)walk.allowHandMovement=false;
+            if(walk && string.IsNullOrEmpty(selected))walk.allowHandMovement=false;
             var manager=UnityEngine.Object.FindFirstObjectByType<PXR_Manager>();
             if(manager)manager.foveationLevel=FoveationLevel.Med;
             QualitySettings.antiAliasing=0;
@@ -57,6 +66,7 @@ public static class RoomAndroidBuild
             EditorSceneManager.MarkSceneDirty(viewer.gameObject.scene);
             EditorSceneManager.SaveScene(viewer.gameObject.scene);
             AssetDatabase.SaveAssets();
+            if(!string.IsNullOrEmpty(selected)) RoomCheck.Capture(viewer,Camera.main,"selected-mobile");
             Debug.Log($"ROOM_LOD source={old.Count} mobile={lite.Count} scale={viewer.mobileEyeScale} radius={viewer.renderRadius}");
         }
         var xr=XRGeneralSettingsPerBuildTarget.XRGeneralSettingsForBuildTarget(BuildTargetGroup.Android);

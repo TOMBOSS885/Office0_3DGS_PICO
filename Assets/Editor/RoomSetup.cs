@@ -77,6 +77,30 @@ public static class RoomSetup
         if(frame)AlignSceneView(Camera.main);
         EditorApplication.QueuePlayerLoopUpdate();SceneView.RepaintAll();
     }
+    [MenuItem("3DGS/对齐到室内相机")]
+    public static void AlignRoom(){
+        var v=Active();
+        if(!v || !v.cloud || !Camera.main)return;
+        if(!v.stagedCloud || v.cloud!=v.stagedCloud){
+            EditorUtility.DisplayDialog("3DGS","此场景未绑定当前模型的室内视点。请打开对应模型的场景。","确定");
+            return;
+        }
+        Home(v);
+        var type=typeof(EditorWindow).Assembly.GetType("UnityEditor.GameView");
+        if(type!=null)EditorWindow.GetWindow(type).Focus();
+    }
+    [InitializeOnLoadMethod]
+    static void RegisterSceneViewAlignment(){
+        if(Application.isBatchMode)return;
+        EditorSceneManager.sceneOpened+= (scene,mode)=>{
+            if(mode!=OpenSceneMode.Single)return;
+            EditorApplication.delayCall+=()=>{
+                var v=Active();
+                if(v && v.gameObject.scene==scene && v.cloud && v.cloud==v.stagedCloud && !v.autoFrameNewFiles && Camera.main)
+                    AlignSceneView(Camera.main);
+            };
+        };
+    }
     [MenuItem("3DGS/完整取景")]
     public static void FocusSelected(){if(Active())Focus(Active());}
     public static void Focus(GaussianViewer v){

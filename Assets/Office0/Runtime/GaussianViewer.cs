@@ -31,6 +31,8 @@ namespace RoomXR
         [Tooltip("Keep high-contrast cells unmerged. 0 disables this detail pass.")]
         [Range(0,.3f)] public float detailThreshold=.067f;
         [Range(1f,1.4f)] public float mergedSpread=1.09f;
+        [Tooltip("Limit oversized Gaussian axes before merging. 0 keeps the original size.")]
+        [Min(0)] public float mobileScaleLimit;
         [HideInInspector] public bool mobilePass;
         [Range(1.6f,2.7f)] public float renderRadius=2.05f;
         [Tooltip("Only this asset uses Example Alignment and the sample spawn. Assign your own asset here after calibration.")]

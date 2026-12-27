@@ -1,0 +1,11 @@
+fileFormatVersion: 2
+guid: fbe5cadba6a61f74aa788c0a9787b12f
+ScriptedImporter:
+  internalIDToNameTable: []
+  externalObjects: {}
+  serializedVersion: 2
+  userData:
+  assetBundleName:
+  assetBundleVariant:
+  script: {fileID: 11500000, guid: 0179bc8380b78544e80714aa9eeb5ed6, type: 3}
+  vertexLimit: 4000000

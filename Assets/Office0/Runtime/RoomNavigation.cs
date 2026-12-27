@@ -22,6 +22,10 @@ namespace RoomXR
         public bool useRoomLimits=true;
         public Bounds roomLimits=new Bounds(Vector3.up*1.5f,new Vector3(4,3,4));
         public bool allowVerticalMotion=true;
+        [Tooltip("Place the tracked viewer at the authored eye pose on startup and reset. Keeps headset pitch and roll live.")]
+        public bool anchorAtSpawn;
+        bool anchored;
+        int validTrackingFrames;
         [Tooltip("In the optional PICO hand mode, hold index pinch to move. Release to stop.")]
         public bool allowHandMovement=true;
         [Range(.2f,1f)] public float pinchHoldSeconds=.45f;
@@ -87,13 +91,25 @@ namespace RoomXR
                 Vector3 look=Vector3.ProjectOnPlane(head.transform.forward,Vector3.up);
                 if(look.sqrMagnitude>.001f)
                     transform.RotateAround(head.transform.position,Vector3.up,Vector3.SignedAngle(look,Vector3.ProjectOnPlane(spawn.forward,Vector3.up),Vector3.up));
-                pos.y=head.transform.position.y;
+                if(!anchorAtSpawn)pos.y=head.transform.position.y;
+                anchored=true;
             }else{
                 transform.rotation=Quaternion.Euler(0,spawn.eulerAngles.y,0);
                 head.transform.localPosition=initialLocal;
                 head.transform.rotation=spawn.rotation;
             }
             transform.position+=pos-head.transform.position;
+        }
+        void LateUpdate(){
+            if(!anchorAtSpawn || anchored || !IsXR || !head || !spawn || !Application.isFocused)return;
+            var hmd=InputDevices.GetDeviceAtXRNode(XRNode.Head);
+            if(!hmd.TryGetFeatureValue(XRInputs.isTracked,out bool tracked) || !tracked){
+                validTrackingFrames=0;
+                return;
+            }
+            if(++validTrackingFrames<6)return;
+            ResetView();
+            Debug.Log("ROOM_ANCHORED tracked spawn aligned");
         }
         Vector2 Axis(XRDevice device){
             if(!device.isValid||!device.TryGetFeatureValue(XRInputs.primary2DAxis,out var a))return Vector2.zero;

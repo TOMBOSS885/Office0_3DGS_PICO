@@ -33,7 +33,7 @@ namespace RoomXR
                 ++count;
             }
         }
-        public static GaussianCloud Bake(GaussianCloud input,float cellSize,float discard,float spread,float detailThreshold)
+        public static GaussianCloud Bake(GaussianCloud input,float cellSize,float discard,float spread,float detailThreshold,float scaleLimit=0)
         {
             if(!input || cellSize<=0)throw new ArgumentException("Expected cloud and positive cell width");
             var bin=new Dictionary<Vector3Int,Cell>();
@@ -46,6 +46,8 @@ namespace RoomXR
                 if(a.w<discard)continue;
                 int b=i*input.Words*2;
                 float scale=Val(b+input.Words*2-2);
+                // One large outlier can otherwise smear every neighbour in the same cell.
+                if(scaleLimit>0)scale=Mathf.Min(scale,scaleLimit);
                 var diag=new Vector3(Val(b),Val(b+3),Val(b+5))*(scale*scale);
                 var off=new Vector3(Val(b+1),Val(b+2),Val(b+4))*(scale*scale);
                 float area=Mathf.Sqrt(Mathf.Max(1e-16f,diag.x*diag.y+diag.x*diag.z+diag.y*diag.z-off.sqrMagnitude));
@@ -93,7 +95,9 @@ namespace RoomXR
                 centers[j]=a;
                 int src=i*input.Words*2;
                 Array.Copy(halves,src,packed,j*12,9);
-                packed[j*12+10]=halves[src+input.Words*2-2];
+                packed[j*12+10]=scaleLimit>0
+                    ? Mathf.FloatToHalf(Mathf.Min(Val(src+input.Words*2-2),scaleLimit))
+                    : halves[src+input.Words*2-2];
                 j++;
             }
             if(j!=total)throw new InvalidOperationException("LOD count mismatch");
