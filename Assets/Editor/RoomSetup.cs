@@ -42,6 +42,8 @@ public class GaussianInspector : Editor
             else if(v.previewPass)
                 EditorGUILayout.HelpBox("PICO Live Preview · "+SystemInfo.graphicsDeviceName+
                     (v.previewMirror?" · 左眼镜像":" · 已关闭电脑镜像，Game 窗口可能为黑色")+"。请在 PICO Developer Center 确认接收状态。",MessageType.Info);
+            if(v.lodActive)
+                EditorGUILayout.HelpBox($"动态 LOD · {(v.usesEyeGaze?"眼动注视点":"头部朝向中心")} · 中心 {v.FocusCount:N0} / 可见 {v.VisibleCount:N0} · 外围降载 {v.lodPressure:P0}",MessageType.Info);
         }
 #endif
         if(v.cloud)EditorGUILayout.HelpBox($"{v.cloud.Count:N0} 个高斯 · SH {v.cloud.Degree} 阶 · 局部尺寸 {v.cloud.Bounds.size:F2}",MessageType.None);

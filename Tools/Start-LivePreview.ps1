@@ -7,10 +7,25 @@ param(
     [ValidateSet(0,60,72,80,90,100,120)][int]$PaceHz=90,
     [ValidateSet(1,2)][int]$QueueDepth=1,
     [switch]$MeasurePacing,
+    [switch]$FixedLod,
+    [switch]$CheckMemoryOnly,
     [switch]$Mirror,
     [switch]$ConfigureOnly
 )
 $ErrorActionPreference='Stop'
+function Assert-PreviewMemory {
+    # Headroom for the editor, import workers, the large Map, and other apps.
+    # FreePhysicalMemory alone missed a near-exhausted Windows commit limit.
+    $os=Get-CimInstance -ClassName Win32_OperatingSystem -Property FreeVirtualMemory,FreePhysicalMemory
+    $commitGiB=[double]$os.FreeVirtualMemory / 1MB
+    $ramGiB=[double]$os.FreePhysicalMemory / 1MB
+    Write-Output ('Preview preflight: {0:N1} GiB commit headroom, {1:N1} GiB available RAM.' -f $commitGiB,$ramGiB)
+    if($commitGiB -lt 10 -or $ramGiB -lt 5){
+        throw 'Low memory. Diagnostic Unity launch cancelled. Save work and free memory before retrying.'
+    }
+}
+Assert-PreviewMemory
+if($CheckMemoryOnly){return}
 $root=(Get-Item -LiteralPath (Join-Path $PSScriptRoot '..')).FullName
 $nameTag=if($ConfigureOnly){'LivePreviewCheck'}else{'LivePreview'}
 $stage=Join-Path $root "Builds\$nameTag"
@@ -44,7 +59,9 @@ Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'LivePreview\RoomLivePreview.cs'
 [IO.File]::WriteAllText((Join-Path $stage 'PreviewTiming.txt'),"$TargetFps $QueueDepth $([int]$MeasurePacing.IsPresent) $([int]$Mirror.IsPresent) $PaceHz")
 $arguments=@('-projectPath',('"'+$stage+'"'),'-buildTarget','Win64','-force-d3d11','-logFile',('"'+$log+'"'),'-executeMethod','RoomLivePreview.Open')
 if($ConfigureOnly){$arguments+=@('-batchmode','-quit')}
+if($FixedLod){$arguments+='-fixedLod'}
 $window=if($ConfigureOnly){'Hidden'}else{'Normal'}
+Assert-PreviewMemory
 $proc=Start-Process -FilePath $UnityEditor -ArgumentList $arguments -WindowStyle $window -PassThru
 Write-Output "PICO Live Preview $($pkg.version) | Unity PID $($proc.Id) | $log"
 if($ConfigureOnly){

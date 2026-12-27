@@ -14,7 +14,15 @@ namespace RoomXR
             v.previewPass=true;
             var input=v.cloud;
             float t=v.previewOpacity;
+            v.fastPreview=v.lodActive=false;
+            v.lodPressure=.35f;v.focusRay=Vector3.forward;v.usesEyeGaze=false;
             if(input.Count<500000||t<=0||t>.5f)return null;
+            if(v.dynamicLod && input.Count<=PreviewLod.MaxCount){
+                v.lodActive=true;
+                v.Load(input,false);
+                Debug.Log($"LIVE_LOD source={input.Count} degrees={v.focusDegrees} adaptive={v.adaptiveLod} opacity={t}");
+                return null;
+            }
             bool Keep(int i){
                 uint x=unchecked((uint)i+1u);
                 unchecked{
@@ -80,6 +88,68 @@ namespace RoomXR
         double last;
         int pace;
         double due;
+        readonly List<InputDevice> trackers=new List<InputDevice>();
+        float nextScan;
+        int feedbackFrames,stable,slow;
+        float feedbackTime,motionReserve;
+        Quaternion lastHead;
+        bool havePose;
+        bool TryGaze(out Vector3 ray){
+            ray=Vector3.forward;
+            if(!viewer.preferEyeGaze)return false;
+            var hmd=InputDevices.GetDeviceAtXRNode(XRNode.Head);
+            if(!hmd.TryGetFeatureValue(CommonUsages.isTracked,out bool tracked)||!tracked)return false;
+            if(Time.unscaledTime>=nextScan){
+                nextScan=Time.unscaledTime+2f;
+                InputDevices.GetDevicesWithCharacteristics(InputDeviceCharacteristics.EyeTracking,trackers);
+            }
+            // Camera center-eye rotation is head pose. Only use actual XR Eyes data.
+            for(int j=-1;j<trackers.Count;j++){
+                var device=j<0?hmd:trackers[j];
+                if(!device.isValid||!device.TryGetFeatureValue(CommonUsages.eyesData,out Eyes eyes)||
+                    !eyes.TryGetFixationPoint(out var fixation))continue;
+                if(!hmd.TryGetFeatureValue(CommonUsages.centerEyePosition,out Vector3 origin)||
+                   !hmd.TryGetFeatureValue(CommonUsages.centerEyeRotation,out Quaternion rotation))continue;
+                Vector3 dir=Quaternion.Inverse(rotation)*(fixation-origin);
+                if(!(dir.sqrMagnitude>.001f && dir.sqrMagnitude<1e8f))continue;
+                dir.Normalize();
+                if(!(dir.z>.68f))continue;
+                ray=dir;return true;
+            }
+            return false;
+        }
+        void UpdateDetail(float ms){
+            bool gaze=TryGaze(out var ray);
+            // Filter only the detail region. Never delay or rotate the XR camera.
+            viewer.focusRay=gaze && viewer.usesEyeGaze
+                ? Vector3.Slerp(viewer.focusRay,ray,1f-Mathf.Exp(-ms*.055f)) : ray;
+            viewer.usesEyeGaze=gaze;
+            if(!viewer.adaptiveLod||pace<30||ms<=0f)return;
+            var pose=head.transform.rotation;
+            float speed=havePose && ms<100f?Quaternion.Angle(lastHead,pose)*1000f/ms:0;
+            lastHead=pose;havePose=true;
+            // Hold a little margin across a turn from an empty wall to a dense view.
+            // Keep the focus cone at full quality and do not touch the camera pose.
+            float reserve=.68f*Mathf.SmoothStep(0f,1f,Mathf.InverseLerp(10f,55f,speed));
+            motionReserve=Mathf.MoveTowards(motionReserve,reserve,(reserve>motionReserve ? .006f : .00045f)*ms);
+            if(Time.realtimeSinceStartup-start<2f || ms>100f)return;
+            if(motionReserve>viewer.lodPressure+.04f)
+                viewer.lodPressure=Mathf.Min(motionReserve,viewer.lodPressure+.06f);
+            float target=1000f/pace;
+            feedbackTime+=ms;feedbackFrames++;
+            if(ms>target*1.5f)slow++;
+            if(feedbackTime<250f)return;
+            float ratio=feedbackTime/(target*feedbackFrames);
+            float load=viewer.lodPressure;
+            if(ratio>1.04f || slow>=2){
+                stable=0;
+                load+=ratio>1.15f ? .12f : .06f;
+            }else if(ratio<1.008f && slow==0){
+                if(++stable>=5){load=Mathf.Max(motionReserve,load-.035f);stable=0;}
+            }else stable=0;
+            viewer.lodPressure=Mathf.Clamp01(load);
+            feedbackTime=0;feedbackFrames=slow=0;
+        }
         void SetGate(int hz){
             pace=hz;
             due=0;
@@ -151,7 +221,7 @@ namespace RoomXR
             QualitySettings.vSyncCount=oldSync;QualitySettings.antiAliasing=oldAA;
             Application.runInBackground=oldBackground;
             if(viewer){
-                viewer.previewPass=false;viewer.fastPreview=false;
+                viewer.previewPass=false;viewer.fastPreview=false;viewer.lodActive=false;
                 viewer.drawInSceneView=oldSceneView;
             }
             if(!reduced)return;
@@ -164,6 +234,7 @@ namespace RoomXR
             double now=Time.realtimeSinceStartupAsDouble;
             float ms=(float)((now-last)*1000);
             last=now;
+            if(viewer.lodActive)UpdateDetail(ms);
             if(samples<intervals.Length)intervals[samples++]=ms;
             frames++;
             if(ms>21f)late++;
@@ -173,6 +244,7 @@ namespace RoomXR
             int passes=0;float hz=0;
             foreach(var d in displays)if(d.running){passes=d.GetRenderPassCount();d.TryGetDisplayRefreshRate(out hz);break;}
             var h=InputDevices.GetDeviceAtXRNode(XRNode.Head);
+            if(viewer.lodActive)Debug.Log($"LIVE_LOD focus={(viewer.usesEyeGaze?"eyes":"head")} eyeDevices={trackers.Count} core={viewer.FocusCount} visible={viewer.VisibleCount} load={viewer.lodPressure:F3} updates={viewer.LodUpdates}");
             h.TryGetFeatureValue(CommonUsages.isTracked,out bool tracked);
             float ipd=head.stereoEnabled?Vector3.Distance(head.GetStereoViewMatrix(Camera.StereoscopicEye.Left).inverse.GetColumn(3),head.GetStereoViewMatrix(Camera.StereoscopicEye.Right).inverse.GetColumn(3)):0;
             Debug.Log($"LIVE_XR fps={frames/(t-start):F1} stereo={head.stereoEnabled} twoEyeViews={ipd>.01f} passes={passes} size={XRSettings.eyeTextureWidth}x{XRSettings.eyeTextureHeight} headTracked={tracked} controllerL={InputDevices.GetDeviceAtXRNode(XRNode.LeftHand).isValid} controllerR={InputDevices.GetDeviceAtXRNode(XRNode.RightHand).isValid} visible={viewer.VisibleCount} late={late}/{frames}");

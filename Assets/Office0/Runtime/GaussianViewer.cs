@@ -46,12 +46,28 @@ namespace RoomXR
         public Transform exampleAlignment;
 #if UNITY_EDITOR_WIN
         [Header("PICO Live Preview · 电脑串流")]
-        [Tooltip("小于 50 万个高斯不抽样。0 保留原画，调高可减轻独显负载。")]
+        [Tooltip("0 保留原画。动态模式下控制过渡区的采样强度，固定模式下沿用全局阈值。")]
         [Range(0f,.5f)] public float previewOpacity=.16f;
         [Tooltip("按头显接收端刷新率设置。0 关闭额外节奏控制。")]
         [Range(0,120)] public int previewHz=90;
         [Tooltip("在 Game 窗口镜像头显画面。关闭时优先给头显留出渲染时间。")]
         public bool previewMirror=true;
+        [Header("动态细节 · 仅限电脑串流")]
+        [Tooltip("保留完整源数据。根据注视方向、投影大小和帧耗时选择可见高斯。关闭后恢复原固定抽样。")]
+        public bool dynamicLod=true;
+        [Tooltip("只使用有效的 XR 眼动注视点。不可用时自动使用头部前向。")]
+        public bool preferEyeGaze=true;
+        [Tooltip("中心原画区的半角（度）。提高会增加显卡负载。")]
+        [Range(3f,16f)] public float focusDegrees=6f;
+        [Tooltip("根据渲染耗时调整外围采样。中心原画区不参与降级。")]
+        public bool adaptiveLod=true;
+        [System.NonSerialized] public bool lodActive;
+        [System.NonSerialized] public Vector3 focusRay=Vector3.forward;
+        [System.NonSerialized] public float lodPressure=.35f;
+        [System.NonSerialized] public bool usesEyeGaze;
+        PreviewLod lod;
+        public int FocusCount { get; private set; }
+        public int LodUpdates { get; private set; }
 #endif
         public int VisibleCount { get; private set; }
         public string Status { get; private set; }="Waiting for PLY";
@@ -70,6 +86,8 @@ namespace RoomXR
             public int budget;
             public bool pending;
             public JobHandle job;
+            public Vector3 lastFocus;
+            public Vector4 lastLod;
             public void Publish(NativeArray<int> bins){
                 if(pending){job.Complete();pending=false;}
                 count=bins[0];
@@ -131,6 +149,9 @@ namespace RoomXR
         }
         void Release(){
             game?.Dispose();editor?.Dispose();game=editor=null;
+#if UNITY_EDITOR_WIN
+            lod?.Dispose();lod=null;FocusCount=LodUpdates=0;
+#endif
             centers?.Dispose();packed?.Dispose();centers=packed=null;
             quadIndices?.Dispose();quadIndices=null;
             if(xyz.IsCreated)xyz.Dispose();
@@ -151,23 +172,37 @@ namespace RoomXR
             bins=new NativeArray<int>(16384,Allocator.Persistent);
             centers=new GraphicsBuffer(GraphicsBuffer.Target.Structured,n,16);
             centers.SetData(positions);
-            uint[] words=new uint[n*cloud.Words];
-            Buffer.BlockCopy(cloud.Packed,0,words,0,cloud.Packed.Length);
-            packed=new GraphicsBuffer(GraphicsBuffer.Target.Structured,words.Length,4);
-            packed.SetData(words);
+            int wordCount=checked(n*cloud.Words);
+            packed=new GraphicsBuffer(GraphicsBuffer.Target.Structured,wordCount,4);
+            // Avoid a second full-size managed copy of the packed model at startup.
+            var scratch=new uint[Math.Min(wordCount,1<<20)];
+            for(int offset=0;offset<wordCount;offset+=scratch.Length){
+                int length=Math.Min(wordCount-offset,scratch.Length);
+                Buffer.BlockCopy(cloud.Packed,offset*4,scratch,0,length*4);
+                packed.SetData(scratch,0,offset,length);
+            }
             mat=new Material(shader){hideFlags=HideFlags.HideAndDontSave,enableInstancing=true};
             mat.SetBuffer("_Centers",centers);mat.SetBuffer("_Data",packed);mat.SetInt("_Words",cloud.Words);
+#if UNITY_EDITOR_WIN
+            if(lodActive && previewPass && !mobilePass && n<=PreviewLod.MaxCount){
+                lod=new PreviewLod(cloud);
+                mat.EnableKeyword("ROOM_LOD");
+            }
+#endif
             if(mobilePass)mat.EnableKeyword("ROOM_MOBILE");
             if(mobilePass||previewPass){
-                if(previewPass)mat.EnableKeyword("ROOM_PREVIEW");
-                var ids=new uint[n*6];
-                for(int i=0;i<n;++i){
-                    int k=6*i;uint b=(uint)i*4;
-                    ids[k]=b;ids[k+1]=b+1;ids[k+2]=b+2;
-                    ids[k+3]=b+2;ids[k+4]=b+1;ids[k+5]=b+3;
+                if(previewPass && !mobilePass && !mat.IsKeywordEnabled("ROOM_LOD"))mat.EnableKeyword("ROOM_PREVIEW");
+                quadIndices=new GraphicsBuffer(GraphicsBuffer.Target.Index,checked(n*6),4);
+                var ids=scratch.Length>=6?scratch:new uint[6];
+                for(int first=0;first<n;first+=ids.Length/6){
+                    int count=Math.Min(ids.Length/6,n-first);
+                    for(int i=0;i<count;++i){
+                        int k=6*i;uint b=(uint)(first+i)*4;
+                        ids[k]=b;ids[k+1]=b+1;ids[k+2]=b+2;
+                        ids[k+3]=b+2;ids[k+4]=b+1;ids[k+5]=b+3;
+                    }
+                    quadIndices.SetData(ids,0,first*6,count*6);
                 }
-                quadIndices=new GraphicsBuffer(GraphicsBuffer.Target.Index,ids.Length,4);
-                quadIndices.SetData(ids);
             }
             Status=$"{cloud.name} / {n:N0} splats";
         }
@@ -215,7 +250,12 @@ namespace RoomXR
             var view=scene?(editor??=new View(cloud.Count)):(game??=new View(cloud.Count));
             // Both cameras share the scratch bins. A preview sort writes only
             // CPU memory until complete. The last GPU order stays drawable.
-            if(game!=null && game.pending && (scene||game.job.IsCompleted))game.Publish(bins);
+            if(game!=null && game.pending && (scene||game.job.IsCompleted)){
+                game.Publish(bins);
+#if UNITY_EDITOR_WIN
+                if(lod!=null){FocusCount=lod.FocusCount;LodUpdates++;}
+#endif
+            }
             var m=CloudToWorld;
             var wc=cam.worldToCameraMatrix*m;
             var proj=cam.projectionMatrix;
@@ -236,19 +276,43 @@ namespace RoomXR
                 && ((Vector3)view.last.GetRow(2)-(Vector3)state.GetRow(2)).sqrMagnitude<0.00005f
                 && ((Vector3)view.last.GetRow(0)-(Vector3)state.GetRow(0)).sqrMagnitude<0.00005f
                 && ((Vector3)view.last.GetColumn(3)-(Vector3)state.GetColumn(3)).sqrMagnitude<0.0001f;
-            if(!view.pending && ((!reuse && !state.Equals(view.last))||view.budget!=splatBudget||view.cutoff!=opacityCutoff)){
+            bool lodChanged=false;
+#if UNITY_EDITOR_WIN
+            Vector4 lodState=default;
+            if(lod!=null && !scene){
+                var eye=cam.stereoEnabled?cam.GetStereoProjectionMatrix(Camera.StereoscopicEye.Left):proj;
+                float height=cam.stereoEnabled?UnityEngine.XR.XRSettings.eyeTextureHeight:cam.pixelHeight;
+                float pixels=.5f*height*Mathf.Abs(eye.m11)*footprint;
+                float size=Mathf.Max(Mathf.Max(m.GetColumn(0).magnitude,m.GetColumn(1).magnitude),m.GetColumn(2).magnitude);
+                lodState=new Vector4(pixels*size,focusDegrees,previewOpacity,lodPressure);
+                lodChanged=(view.lastFocus-focusRay).sqrMagnitude>.000075f || view.lastLod!=lodState;
+            }
+#endif
+            if(!view.pending && (lodChanged||(!reuse && !state.Equals(view.last))||view.budget!=splatBudget||view.cutoff!=opacityCutoff)){
                 float scale=(bins.Length-1)/(2*span);
-                var sort=new Sort{xyz=xyz,keys=keys,bins=bins,result=view.indices,
-                    x=Row(wc,0),y=Row(wc,1),z=-Row(wc,2),near=cam.nearClipPlane,far=cam.farClipPlane,
-                    maxX=mx,maxY=my,offset=(mid+span)*scale,scale=scale,cutoff=opacityCutoff,budget=splatBudget};
-                bool background=previewPass && !scene && view.count>0;
-                if(background){
-                    view.job=sort.Schedule();
-                    view.pending=true;
-                    JobHandle.ScheduleBatchedJobs();
-                }else{
-                    sort.Run();
-                    view.Publish(bins);
+#if UNITY_EDITOR_WIN
+                if(lod!=null && !scene){
+                    view.job=lod.Schedule(xyz,keys,bins,view.indices,wc,state.GetRow(3),new Vector2((mid+span)*scale,scale),
+                        opacityCutoff,splatBudget,focusRay,lodState);
+                    view.pending=true;view.lastFocus=focusRay;view.lastLod=lodState;
+                    if(view.count==0 || !Application.isPlaying){
+                        view.Publish(bins);FocusCount=lod.FocusCount;LodUpdates++;
+                    }else JobHandle.ScheduleBatchedJobs();
+                }else
+#endif
+                {
+                    var sort=new Sort{xyz=xyz,keys=keys,bins=bins,result=view.indices,
+                        x=Row(wc,0),y=Row(wc,1),z=-Row(wc,2),near=cam.nearClipPlane,far=cam.farClipPlane,
+                        maxX=mx,maxY=my,offset=(mid+span)*scale,scale=scale,cutoff=opacityCutoff,budget=splatBudget};
+                    bool background=previewPass && !scene && view.count>0;
+                    if(background){
+                        view.job=sort.Schedule();
+                        view.pending=true;
+                        JobHandle.ScheduleBatchedJobs();
+                    }else{
+                        sort.Run();
+                        view.Publish(bins);
+                    }
                 }
                 view.last=state;view.budget=splatBudget;view.cutoff=opacityCutoff;
             }

@@ -32,11 +32,19 @@
 
 | 选项 | 默认值 | 作用 |
 |---|---|---|
-| Preview Opacity | 0.16 | 低透明度高斯采样阈值。0 保留原画，调到 0.21 可进一步减轻复杂视角的负载 |
+| Preview Opacity | 0.16 | 0 保留原画。动态模式控制过渡区和外围的采样强度，固定模式控制全局阈值。当前本机场景设为 0.05 |
 | Preview Hz | 90 | 本机头显接收端为 90 Hz。0 关闭额外节奏控制 |
 | Preview Mirror | 开 | Game 窗口显示左眼。关闭可减少电脑镜像开销，此时 Game 可能是黑色 |
+| Dynamic Lod | 开 | 按视角和投影尺寸选择高斯。关闭后恢复原固定采样 |
+| Prefer Eye Gaze | 开 | 有效 XR Eyes 注视点优先，否则采用头部前向。运行时在 Inspector 或 LIVE_LOD 日志查看当前来源 |
+| Focus Degrees | 6 | 原画区域半角。越大越消耗渲染资源 |
+| Adaptive Lod | 开 | 转头或帧耗时增加时优先降低外围负载，稳定后逐步恢复 |
 
-原始 345 万个高斯保留在 PLY 中，默认预览使用 1,011,384 个二阶高斯。50 万个高斯以下不抽样。入选高斯保留位置、形状和球谐，低透明度有补偿，并限制大投影和透明尾部。可能出现颗粒和快速转向时短暂的透明排序误差。优化只在检测到 Live Preview 加载器后启用，退出播放时释放临时模型。
+动态模式保留完整源模型，双眼共享后台排序的选择结果。中心保留原始不透明度和二阶球谐，外围连续过渡并限制绘制半径。可见集随相机移动而变化。低于 50 万个高斯或 Preview Opacity 为 0 时直接用完整模型。超过 4194304 个高斯回退固定采样。Splat Budget 设为 0 可避免全局数量上限对中心区域额外抽样。外围可能出现色块，快速转向时可能有短暂排序误差。原 PLY 不变。
+
+本机 Live Preview 1.0.5 实测只收到头部姿态，日志为 focus=head、eyeDevices=0。注视点偏移使用离屏模拟验证。未验证真实眼球跟踪。动态模式需要完整模型的 CPU 和 GPU 存储。模型上传使用分块缓冲。Windows 提交额度不足时先保存工作并释放内存，避免连续启动多个 Unity。可用 `./Tools/Start-LivePreview.ps1 -CheckMemoryOnly` 仅检查内存。诊断脚本在剩余提交额度低于 10 GiB 或可用物理内存低于 5 GiB 时停止启动。这是本机大模型测试的保守阈值，只保护诊断脚本，Unity Hub 和原生播放不经过该检查。
+
+动态 LOD 诊断可在内存充足时使用 `./Tools/Start-LivePreview.ps1 -ConfigureOnly -OpacityTarget 0.05`。输出包括同机位完整图、固定 0.05 和 0.16、动态预览、偏移注视点、压力测试和回到原位的一致性检查。LIVE_DENSE 为离屏重复绘制加读回的计时。它不包含串流编解码。旧版对照可用 `-FixedLod`。
 
 ### 换电脑或从 Git 重新获取
 
@@ -46,7 +54,7 @@
 
 本机使用 Unity 6000.3.24f1、Integration SDK 3.4.0、XRI 3.3.2、PICO Live Preview 1.0.5、PDC 1.5.0、Streaming Service 2.5.5.8 和 PICO OS 5.13.7。Windows 使用 Direct3D 11 与单独的 PXR_PTLoader。保留现有 PICO XR 路径和双目场景，无需迁移 Unity OpenXR 或 Spatial。该插件仅供 Unity 编辑器预览。参考 [PICO 实时预览](https://developer.picoxr.com/document/unity/preview-app-scenes/) 和 [PDC 排查指南](https://developer.picoxr.com/zh/document/unity/pdc-troubleshooting/)。
 
-### 实测与可选诊断
+### 固定采样基线与可选诊断
 
 源工程点 Play 已在 RTX 4060 上测试。首次关闭镜像时，四个连续的转头窗口共约 12 秒，Unity 为 89.4–90.0 FPS，1,079 次渲染回调间隔均未超过 21 ms。第二次开启镜像，在另一个可见高斯更多的静止视角，头显双路 1920 × 1920 视频在 20:13:22–20:13:35 记录到 78–81 FPS。两次视角不同，不能把帧率差全部归因于镜像。记录保存在本机 Evidence/EditorPlay-native.log 和 Evidence/EditorPlay-mirror-device.log。
 

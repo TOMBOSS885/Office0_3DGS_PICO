@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEditor.XR.Management;
@@ -41,6 +42,7 @@ public static class RoomLivePreview
         viewer.previewOpacity=float.Parse(File.ReadAllText("PreviewOpacity.txt"),System.Globalization.CultureInfo.InvariantCulture);
         viewer.previewHz=int.Parse(timing[4]);
         viewer.previewMirror=timing[3]=="1";
+        viewer.dynamicLod=timing[2]!="1" && !System.Array.Exists(Environment.GetCommandLineArgs(),s=>s=="-fixedLod");
         SessionState.SetInt("RoomXR.Preview.Target",int.Parse(timing[0]));
         SessionState.SetInt("RoomXR.Preview.Queue",int.Parse(timing[1]));
         SessionState.SetBool("RoomXR.Preview.Measure",timing[2]=="1");
@@ -49,13 +51,77 @@ public static class RoomLivePreview
         if(Application.isBatchMode){
             viewer.previewPass=true;
             RoomCheck.Capture(viewer,Camera.main,"full");
+            if(viewer.dynamicLod && viewer.cloud.Count>=500000 && viewer.previewOpacity>0){
+                var original=viewer.cloud;
+                bool aligned=original==viewer.stagedCloud;
+                float threshold=viewer.previewOpacity;
+                viewer.dynamicLod=false;
+                foreach(float sample in new[]{.16f,.05f}){
+                    viewer.previewOpacity=sample;
+                    var temp=PreviewStats.Prepare(viewer);
+                    RoomCheck.Capture(viewer,Camera.main,sample==.16f?"fixed016":"fixed005");
+                    if(aligned)viewer.stagedCloud=original;
+                    viewer.Load(original,false);
+                    if(temp)Object.DestroyImmediate(temp);
+                    GC.Collect();
+                }
+                viewer.previewOpacity=threshold;viewer.dynamicLod=true;
+            }
             PreviewStats.Prepare(viewer);
             RoomCheck.Capture(viewer,Camera.main,"preview");
+            if(viewer.lodActive){
+                int updates=viewer.LodUpdates;
+                int core=viewer.FocusCount;
+                if(core>viewer.VisibleCount && viewer.splatBudget==0)throw new Exception("Invalid focus region");
+                bool checkCounts=viewer.splatBudget==0 && viewer.cloud==viewer.stagedCloud && core>0;
+                viewer.focusRay=Quaternion.AngleAxis(20,Vector3.up)*Vector3.forward;
+                RoomCheck.Capture(viewer,Camera.main,"focus-right");
+                if(viewer.LodUpdates<=updates || (checkCounts && viewer.FocusCount==core))throw new Exception("Off-axis focus did not update");
+                viewer.focusRay=Vector3.forward;viewer.lodPressure=1;
+                RoomCheck.Capture(viewer,Camera.main,"pressure");
+                int compact=viewer.VisibleCount;
+                viewer.lodPressure=0;
+                RoomCheck.Capture(viewer,Camera.main,"quality");
+                if((checkCounts && compact>=viewer.VisibleCount) || core!=viewer.FocusCount)throw new Exception("Pressure did not preserve the central samples");
+                Debug.Log($"LIVE_LOD_CHECK core={core} quality={viewer.VisibleCount} pressure={compact}");
+                viewer.lodPressure=.35f;
+                RoomCheck.Capture(viewer,Camera.main,"repeat");
+                if(!File.ReadAllBytes("Evidence/preview.png").SequenceEqual(File.ReadAllBytes("Evidence/repeat.png")))
+                    throw new Exception("Stable focus changed after the gaze excursion");
+                CheckDense(viewer,Camera.main);
+            }
             CheckPan(viewer,Camera.main);
             if(ShaderUtil.ShaderHasError(viewer.shader))throw new Exception("Preview shader failed");
         }else EditorApplication.EnterPlaymode();
     }
-    // Offscreen test only. Never change the tracked camera in a stream.
+    // Offscreen only. Never change the tracked camera during streaming.
+    static void CheckDense(GaussianViewer viewer,Camera camera){
+        var saved=camera.targetTexture;
+        var active=RenderTexture.active;
+        var rt=new RenderTexture(1920,1920,24,RenderTextureFormat.ARGB32);
+        var pixel=new Texture2D(1,1,TextureFormat.RGB24,false);
+        float fov=camera.fieldOfView,load=viewer.lodPressure;
+        try{
+            camera.fieldOfView=94f;camera.targetTexture=rt;
+            foreach(float pressure in new[]{.35f,.7f,1f}){
+                viewer.lodPressure=pressure;
+                var elapsed=new double[30];
+                for(int i=-5;i<elapsed.Length;i++){
+                    double t=Time.realtimeSinceStartupAsDouble;
+                    camera.Render();camera.Render();
+                    RenderTexture.active=rt;
+                    pixel.ReadPixels(new Rect(960,960,1,1),0,0,false);
+                    if(i>=0)elapsed[i]=(Time.realtimeSinceStartupAsDouble-t)*1000;
+                }
+                Array.Sort(elapsed);
+                Debug.Log($"LIVE_DENSE load={pressure} visible={viewer.VisibleCount} core={viewer.FocusCount} pairMedianMs={elapsed[15]:F2} p95={elapsed[28]:F2}");
+            }
+        }finally{
+            camera.fieldOfView=fov;camera.targetTexture=saved;RenderTexture.active=active;
+            viewer.lodPressure=load;
+            rt.Release();Object.DestroyImmediate(rt);Object.DestroyImmediate(pixel);
+        }
+    }
     static void CheckPan(GaussianViewer viewer,Camera camera){
         const int w=1200,h=680;
         var saved=camera.transform.rotation;
