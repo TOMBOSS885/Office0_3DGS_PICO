@@ -61,6 +61,21 @@ namespace RoomXR
             if(!viewer || !viewer.cloud)return;
             long bytes=(long)viewer.cloud.Count*(viewer.cloud.Words*4+16);
             viewer.ReleaseEditView();
+            // Before a large preview, let Unity retire idle import workers
+            // if headroom is close to the existing Play gate. Never kill a
+            // process, run this inside XR frames or change saved settings.
+            if(viewer.cloud.Count>=500000 && !EditorApplication.isUpdating && !EditorApplication.isCompiling &&
+                Read(out var before,out var free) && !Enough(before,free,(ulong)(2*bytes)+GiB+(GiB>>1))){
+                int desired=AssetDatabase.DesiredWorkerCount;
+                try{
+                    AssetDatabase.DesiredWorkerCount=0;
+                    if(AssetDatabase.DesiredWorkerCount==0)AssetDatabase.ForceToDesiredWorkerCount();
+                }catch(Exception e){
+                    Debug.LogWarning("未能回收空闲导入进程，继续检查内存。"+e.Message);
+                }finally{AssetDatabase.DesiredWorkerCount=desired;}
+                if(Read(out var after,out _))
+                    Debug.Log($"LIVE_MEMORY before={before>>20} after={after>>20} workersRestored={AssetDatabase.DesiredWorkerCount==desired}");
+            }
             if(Read(out var commit,out var ram) && !Enough(commit,ram,(ulong)(2*bytes)+GiB)){
                 // Reclaim unused editor assets before keeping the same Play
                 // safety margin. Never force a collection during XR frames.

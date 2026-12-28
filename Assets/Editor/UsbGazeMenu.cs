@@ -42,6 +42,13 @@ static class UsbGazeMenu
                     UpdateMenus();
                 }
             }
+            using(new EditorGUILayout.HorizontalScope()){
+                using(new EditorGUI.DisabledScope(EditorApplication.isPlayingOrWillChangePlaymode)){
+                    bool auto=PreviewMonitor.AutoOpen;
+                    if(EditorGUILayout.ToggleLeft("串流时打开日志命令行",auto)!=auto)PreviewMonitor.AutoOpen=!auto;
+                }
+                if(GUILayout.Button("查看日志",GUILayout.Width(86)))PreviewMonitor.ShowFolder();
+            }
             if(usb){
                 if(!File.Exists(UsbGazeSource.AdbPath))
                     EditorGUILayout.HelpBox("找不到 Unity Android SDK 的 adb.exe。",MessageType.Error);

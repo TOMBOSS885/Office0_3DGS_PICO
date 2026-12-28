@@ -15,6 +15,12 @@ namespace RoomXR
         public Transform spawn;
         public GaussianViewer viewer;
         [Min(.05f)] public float walkSpeed=1.1f;
+        [Tooltip("Smooth 按右摇杆推幅连续转向，Snap 每次推杆转过一个固定角度。旋转中心为当前头部位置。")]
+        public RoomTurnMode turnMode=RoomTurnMode.Smooth;
+        [Tooltip("平滑模式满推角速度，单位为度/秒。")]
+        [Range(1f,180f)] public float turnDegreesPerSecond=RoomTurnPolicy.DefaultSpeed;
+        [Tooltip("由静止加速到满速的时间（秒），松开摇杆立即停转。")]
+        [Range(0,.25f)] public float turnEaseSeconds=RoomTurnPolicy.DefaultEase;
         [Range(10,90)] public float snapDegrees=30;
         [Range(.05f,.6f)] public float stickDeadzone=.18f;
         [Min(.1f)] public float mouseSensitivity=.15f;
@@ -35,11 +41,30 @@ namespace RoomXR
         [Tooltip("Ignore the sample room limits for newly imported models.")] public bool freeForImportedFiles=true;
         public bool desktopOverlay=true;
         public bool IsXR {get; private set;}
+        RoomTurnPolicy turn;
+#if UNITY_EDITOR_WIN
+        public int TurnFrames {get; private set;}
+        public double TurnTravel {get; private set;}
+        (RoomTurnMode mode,float speed,float ease,float snap,float deadzone) describedTurn;
+        string turnDescription;
+        public string TurnDescription {
+            get{
+                var config=(turnMode,turnDegreesPerSecond,turnEaseSeconds,snapDegrees,stickDeadzone);
+                if(turnDescription==null || config!=describedTurn){
+                    describedTurn=config;
+                    turnDescription=turnMode==RoomTurnMode.Snap
+                        ? System.FormattableString.Invariant($"跳转 {snapDegrees:0.##}°   死区 {stickDeadzone:0.###}")
+                        : System.FormattableString.Invariant($"平滑 {turnDegreesPerSecond:0.##}°/秒   缓入 {turnEaseSeconds*1000f:0.#} ms   死区 {stickDeadzone:0.###}");
+                }
+                return turnDescription;
+            }
+        }
+#endif
         readonly List<XRDisplaySubsystem> displays=new List<XRDisplaySubsystem>();
         XRDevice left,right;
-        bool snapReady=true,resetHeld;
+        bool resetHeld,paused;
 #if UNITY_EDITOR_WIN
-        bool blockLeftStick,blockRightStick;
+        bool blockLeftStick;
 #endif
         Vector3 initialLocal;
 
@@ -62,6 +87,7 @@ namespace RoomXR
         void InspectXR(){
             displays.Clear();SubsystemManager.GetSubsystems(displays);
             IsXR=displays.Exists(d=>d.running);
+            if(!IsXR)turn.Cancel();
 #if UNITY_EDITOR
             // With no HMD, a pose driver can otherwise reset mouse look at BeforeRender.
             if(head && head.TryGetComponent<UnityEngine.InputSystem.XR.TrackedPoseDriver>(out var driver))
@@ -70,6 +96,7 @@ namespace RoomXR
             lastCheck=Time.unscaledTime;
         }
         public void Frame(Bounds bounds){
+            turn.Cancel();
             if(!head)return;
             externalFrame=true;
             var radius=Mathf.Max(.12f,bounds.extents.magnitude);
@@ -86,6 +113,7 @@ namespace RoomXR
             transform.position+=eye-head.transform.position;
         }
         public void ResetView(){
+            turn.Cancel();
             if(viewer && viewer.autoFrameNewFiles && viewer.cloud && viewer.cloud!=viewer.stagedCloud){Frame(viewer.SceneBounds);return;}
             externalFrame=false;
             if(!spawn||!head)return;
@@ -105,8 +133,7 @@ namespace RoomXR
         }
         void LateUpdate(){
             if(!anchorAtSpawn || anchored || !IsXR || !head || !spawn || !Application.isFocused)return;
-            var hmd=InputDevices.GetDeviceAtXRNode(XRNode.Head);
-            if(!hmd.TryGetFeatureValue(XRInputs.isTracked,out bool tracked) || !tracked){
+            if(!Tracked(InputDevices.GetDeviceAtXRNode(XRNode.Head))){
                 validTrackingFrames=0;
                 return;
             }
@@ -114,13 +141,24 @@ namespace RoomXR
             ResetView();
             Debug.Log("ROOM_ANCHORED tracked spawn aligned");
         }
-        Vector2 Axis(XRDevice device){
-            if(!device.isValid||!device.TryGetFeatureValue(XRInputs.primary2DAxis,out var a))return Vector2.zero;
-            return a.normalized*Mathf.Clamp01((a.magnitude-stickDeadzone)/(1-stickDeadzone));
+        static bool Tracked(XRDevice device)=>device.isValid &&
+            device.TryGetFeatureValue(XRInputs.isTracked,out bool tracked) && tracked;
+        bool TryAxis(XRDevice device,out Vector2 axis){
+            axis=Vector2.zero;
+            if(!device.isValid || !device.TryGetFeatureValue(XRInputs.primary2DAxis,out var a) ||
+               !(a.sqrMagnitude<float.PositiveInfinity))return false;
+            axis=a.normalized*Mathf.Clamp01((a.magnitude-stickDeadzone)/(1-stickDeadzone));
+            return true;
         }
         void OnApplicationFocus(bool focused){
+            if(!focused)turn.Cancel();
             pinchTimer=0;previousPinch=0;
         }
+        void OnApplicationPause(bool value){
+            paused=value;
+            if(paused)turn.Cancel();
+        }
+        void OnDisable()=>turn.Cancel();
 #if UNITY_ANDROID && !UNITY_EDITOR
         static bool Pinch(Unity.XR.PXR.HandType side){
             var aim=new Unity.XR.PXR.HandAimState();
@@ -131,15 +169,16 @@ namespace RoomXR
         }
 #endif
         void Update(){
-            if(!head)return;
+            if(!head){turn.Cancel();return;}
             if(Time.unscaledTime-lastCheck>1)InspectXR();
             float dt=Mathf.Min(.055f,Time.unscaledDeltaTime);
             var view=head.transform;
             Vector2 move=Vector2.zero;float vertical=0,speed=walkSpeed;
             if(IsXR){
+                if(paused || !Application.isFocused){turn.Cancel();return;}
 #if UNITY_ANDROID && !UNITY_EDITOR
-                if(!Application.isFocused)return;
                 if(handInputEnabled && Unity.XR.PXR.PXR_HandTracking.GetActiveInputDevice()==Unity.XR.PXR.ActiveInputDevice.HandTrackingActive){
+                    turn.Cancel();
                     if(!allowHandMovement)return;
                     int dir=(Pinch(Unity.XR.PXR.HandType.HandRight)?1:0)-(Pinch(Unity.XR.PXR.HandType.HandLeft)?1:0);
                     if(dir==0 || dir!=previousPinch)pinchTimer=0;
@@ -155,23 +194,31 @@ namespace RoomXR
 #endif
                 if(!left.isValid)left=InputDevices.GetDeviceAtXRNode(XRNode.LeftHand);
                 if(!right.isValid)right=InputDevices.GetDeviceAtXRNode(XRNode.RightHand);
-                move=Axis(left);var r=Axis(right);
+                TryAxis(left,out move);
+                bool tracked=Tracked(right) && Tracked(InputDevices.GetDeviceAtXRNode(XRNode.Head));
+                bool stickAvailable=TryAxis(right,out var r);
 #if UNITY_EDITOR_WIN
-                // While aiming, reserve only the held controller's stick.
+                // The turn policy waits for a real centred sample after right-hand trim.
                 if(viewer && viewer.previewPass && viewer.pointInteraction){
-                    if(!Application.isFocused)return;
                     move=PreviewHand.NavigationAxis(move,PreviewHand.Grip(left),ref blockLeftStick);
-                    r=PreviewHand.NavigationAxis(r,PreviewHand.Grip(right),ref blockRightStick);
+                    if(PreviewHand.Grip(right))stickAvailable=false;
                 }
 #endif
-                if(Mathf.Abs(r.x)<.28f)snapReady=true;
-                if(snapReady&&Mathf.Abs(r.x)>.70f){
-                    transform.RotateAround(view.position,Vector3.up,Mathf.Sign(r.x)*snapDegrees);snapReady=false;
-                }
-                if(allowVerticalMotion && Mathf.Abs(r.x)<.35f && Mathf.Abs(r.y)>.25f)vertical=r.y*.65f;
                 bool reset=right.isValid&&right.TryGetFeatureValue(XRInputs.primaryButton,out bool a)&&a;
-                if(reset&&!resetHeld)ResetView();
+                if(reset && !resetHeld && tracked)ResetView();
                 resetHeld=reset;
+                if(!tracked || !stickAvailable || reset)turn.Cancel();
+                else{
+                    float yaw=turn.Step(r.x,r.y,dt,turnMode,turnDegreesPerSecond,turnEaseSeconds,
+                        snapDegrees,allowVerticalMotion,out vertical);
+                    if(yaw!=0){
+                        transform.RotateAround(view.position,Vector3.up,yaw);
+#if UNITY_EDITOR_WIN
+                        TurnFrames++;
+                        TurnTravel+=Mathf.Abs(yaw);
+#endif
+                    }
+                }
             }else{
                 var k=Keyboard.current;var m=Mouse.current;
                 if(k!=null){

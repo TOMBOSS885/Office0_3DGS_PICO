@@ -19,6 +19,7 @@ namespace RoomXR
         static UsbGazeCheck(){EditorApplication.playModeStateChanged+=State;}
         public static string Result=>SessionState.GetString(ResultKey,"");
         public static bool Requested=>SessionState.GetBool(RunKey,false);
+        public static void CancelPending()=>SessionState.EraseBool(RunKey);
         public static void Begin(){
             SessionState.SetString(ResultKey,"测试已中止或未能连接 PICO。");
             SessionState.SetBool(RunKey,true);

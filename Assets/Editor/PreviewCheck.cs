@@ -22,6 +22,7 @@ static class PreviewCheck
     [MenuItem(StartMenu,true)]
     [MenuItem(ImageMenu,true)]
     static bool CanStart()=>!EditorApplication.isPlayingOrWillChangePlaymode && !EditorApplication.isCompiling;
+    internal static void CancelPending()=>SessionState.EraseBool(Key);
 
     [MenuItem(StartMenu)]
     internal static void Start(){

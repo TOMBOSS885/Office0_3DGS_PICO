@@ -18,6 +18,8 @@ namespace RoomXR
         public static string AdbPath=>Path.Combine(EditorApplication.applicationContentsPath,
             "PlaybackEngines","AndroidPlayer","SDK","platform-tools","adb.exe");
         UsbGazeClient client;
+        public bool HasFreshGaze=>client!=null && client.Read().state==UsbGazeClient.Link.Live;
+        public string ConnectionStatus=>HasFreshGaze?"正在接收有效视线":Status;
         public string Status {
             get{
                 if(client==null)return "未连接";
@@ -27,7 +29,7 @@ namespace RoomXR
                     case UsbGazeClient.Link.NoService:return "等待头显启动 PicoFacialBridge 的仅 USB 模式";
                     case UsbGazeClient.Link.Waiting:return "已连接，等待新视线";
                     case UsbGazeClient.Link.Disabled:return "请在头显中打开独立原生视线";
-                    case UsbGazeClient.Link.Invalid:return "请检查佩戴及系统眼动校准，B / Y 暂停";
+                    case UsbGazeClient.Link.Invalid:return "已连接，当前视线无效，请检查佩戴。B / Y 暂停";
                     case UsbGazeClient.Link.Stale:return "视线已过期，B / Y 暂停";
                     case UsbGazeClient.Link.Live:return $"有效眼动 · 本机收到 {s.valid:N0} 个有效样本";
                     default:return "正在连接";
