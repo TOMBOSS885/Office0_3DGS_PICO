@@ -4,6 +4,14 @@
 
 只用键鼠时，可在 Edit → Project Settings → XR Plug-in Management → PC 选项卡关闭 Initialize XR on Startup。恢复串流时重新勾选。桌面模式在 Game 视图内拖动鼠标转头，WASD 移动，Q / E 升降，Shift 加速，滚轮前后移动，F 完整取景，R 复位，H 隐藏提示。
 
+## 静态 PLY 一键设置出生点
+
+1. 在编辑模式下选 **3DGS → 场景来源 → 静态 PLY 对照**，确认已加载想看的 PLY。选中 **Gaussian Scene**，勾选 **Draw In Scene View** 即可在 Scene 里看到模型。
+2. 在 **Scene** 透视视图中移动到期望的眼睛位置，调整朝向。点击视图上方的 **用当前 Scene 视角设置出生点**。Inspector 和 3DGS 菜单也有同名入口。
+3. **Ctrl+Z** 可以撤销本次设置。**Ctrl+S** 保存当前场景。播放后按右手柄 **A** 或桌面 **R** 复位。
+
+出生点使用 Scene 相机的世界位置与旋转，保存在当前场景的 Spawn Point。桌面还原完整朝向，PICO 使用眼睛位置和水平朝向，俯仰与侧倾由真实头部控制。视野角由各自的相机决定。点击会打开 **Anchor At Spawn**，对非预设模型还会关闭 **Auto Frame New Files**，避免播放和复位时自动拉远。此场景共用一个出生点，切换 PLY 后可重新指定。模型变换、示例对齐和实时建图的临时起点保持原样。
+
 ## PICO 4 Pro 眼动和手柄
 
 **日常使用直接按 ▶，无需运行脚本或九点测试。** 已在本机 [Map](Assets/Scenes/Map.unity) 实测电脑渲染、USB 真眼动和手柄按键同时工作。[连接示意图、实测数据与开发接口](Docs/PicoUsbGaze.md)

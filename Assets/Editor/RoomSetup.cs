@@ -21,9 +21,12 @@ public class GaussianInspector : Editor
 #if UNITY_EDITOR_WIN
         if(!Application.isBatchMode){
             LiveMapMenu.Draw(v);
+            if(!LiveMapping.Enabled)SceneSpawn.DrawInspector(v);
             UsbGazeMenu.Draw(v);
             if(v.IsLive)return;
         }
+#else
+        SceneSpawn.DrawInspector(v);
 #endif
         EditorGUILayout.HelpBox("选择一个 3DGS PLY，或将 Project 中的 PLY 拖入 Cloud。可在 Play 模式下预览。",MessageType.Info);
         if(GUILayout.Button("选择 PLY 文件…",GUILayout.Height(32)))RoomSetup.ChooseFile();
@@ -183,17 +186,20 @@ public static class RoomSetup
         EditorApplication.QueuePlayerLoopUpdate();SceneView.RepaintAll();
     }
     public static void Home(GaussianViewer v){
-        var walk=Object.FindFirstObjectByType<RoomNavigation>();
-        if(!walk||!walk.spawn)return;
+        var walk=SceneSpawn.Navigation(v);
+        if(!walk||!walk.spawn||!walk.head)return;
         if(Application.isPlaying)walk.ResetView();
         else{
-            walk.transform.rotation=Quaternion.Euler(0,walk.spawn.eulerAngles.y,0);
-            walk.head.transform.localPosition=Vector3.zero;
-            walk.head.transform.rotation=walk.spawn.rotation;
-            walk.transform.position+=walk.spawn.position-walk.head.transform.position;
+            PlaceAtSpawn(walk);
             AlignSceneView(walk.head);
             EditorApplication.QueuePlayerLoopUpdate();SceneView.RepaintAll();
         }
+    }
+    internal static void PlaceAtSpawn(RoomNavigation walk){
+        walk.transform.rotation=Quaternion.Euler(0,walk.spawn.eulerAngles.y,0);
+        walk.head.transform.localPosition=Vector3.zero;
+        walk.head.transform.rotation=walk.spawn.rotation;
+        walk.transform.position+=walk.spawn.position-walk.head.transform.position;
     }
     public static void AlignSceneView(Camera cam){
         var scene=SceneView.lastActiveSceneView;
