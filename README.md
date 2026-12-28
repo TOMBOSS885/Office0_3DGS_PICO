@@ -4,6 +4,63 @@
 
 只用键鼠时，可在 Edit → Project Settings → XR Plug-in Management → PC 选项卡关闭 Initialize XR on Startup。恢复串流时重新勾选。桌面模式在 Game 视图内拖动鼠标转头，WASD 移动，Q / E 升降，Shift 加速，滚轮前后移动，F 完整取景，R 复位，H 隐藏提示。
 
+## PICO 串流选点
+
+在 [Map3450k](Assets/Scenes/Map3450k.unity) 中可直接查看已标定的 345 万点模型。打开自己的场景也可使用同一功能。连接 PDC，唤醒头显和手柄，点 Unity 的 ▶。确认 **Gaussian Scene → Gaussian Viewer → Point Interaction** 开启。PICO Live Preview 开始后自动挂载选点组件，两个手柄和标记均由原 XR 相机渲染。关闭 Preview Mirror 只关电脑镜像。
+
+| 操作 | 效果 |
+|---|---|
+| 左、右扳机 | 选中该手射线的表面落点。左侧蓝色，右侧粉色，长按只确认一次 |
+| B（右）或 Y（左） | 确认注视圈指向的位置，即使手柄指向别处 |
+| 按住侧握键，同时推同侧摇杆 | 射线变白，推摇杆微调方向，按扳机确认。松开侧握键恢复手柄方向，摇杆回中后恢复移动 |
+| X（左） | 清除绿色标记和当前选择 |
+| A（右） | 返回出生点 |
+| 左、右摇杆 | 原有移动、转向、升降。微调期间仅占用同侧摇杆 |
+| 无手柄时，在 Unity Game 窗口按空格 | 确认圆圈位置。退格键清除 |
+
+青色圈跟随有效眼动，琥珀色圈跟随头部前向。空心表示没有可靠落点，点选不会触发回调。带中心点时可以选取，确认后出现绿色双圈。标记保留到下次选择、清除或切换模型。左右手柄按跟踪状态独立显示。此功能不处理手势，也不修改 Android APK。
+
+保留 **Prefer Eye Gaze** 开启以优先使用眼动。需要严格限制在真实眼动时，关闭 **Allow Head Pointer**。当前 PC 串流插件可能只回传头姿。头显支持眼动并不保证 PC 能拿到注视数据。程序先读取可选的 `IPreviewEyeSource`，再检查 PICO 的 CombinedEyeGazeVector 和 Unity XR Eyes fixation。头向和双目相机旋转不会标为眼动。眼动源需要单独完成设备授权与校准，过期或无效时应返回 false。当前未更换 XR Loader，也未启动后台眼动服务。
+
+**落点坐标**由高斯中心估算，使用透明度加权、沿射线分层并取前方有足够支撑的局部峰值。动态 LOD 使用完整源数据建立索引，固定抽样模式使用当前抽样模型。模型变换、Flip Y、XR Origin 移动和 Camera Offset 都计入换算。默认最大射程 15 个 Unity 单位，基础搜索半径 0.012，可用 Pointer Reach、Pick Radius 和 Pointer Euler 调整。透明物、薄边、空洞、漂浮点、未标定尺度与场景外视角会有误差。用于机器人前还需标定机器人地图坐标系，单独处理可达性和避障。
+
+### 给电脑端预留的接收接口
+
+播放中选中 Gaussian Scene 可查看最近一次确认的世界坐标和原始 PLY 坐标。给已有组件实现 [IScenePointSink](Assets/Office0/Runtime/ScenePoint.cs)，把组件拖到 Point Receiver，或订阅 GaussianViewer.PointSelected。两种接法选一种。回调只发生在显式确认、且射线命中时。默认留空，无网络发送，不保存连续注视轨迹。当前接口在 Unity 主线程调用，后续通信请用非阻塞队列。
+
+```csharp
+using RoomXR;
+using UnityEngine;
+
+public sealed class LocalPointReceiver : MonoBehaviour, IScenePointSink
+{
+    public ScenePoint? Latest { get; private set; }
+    public void OnPointSelected(ScenePoint point) => Latest = point;
+}
+```
+
+字段包括 `WorldPosition`、`ModelPosition`、`Source`、`Model` 和 `UnixMilliseconds`。ModelPosition 为反变换后的原始 PLY 坐标。来源为 LeftRay、RightRay、Eyes 或 HeadForward。清除操作只影响本地显示和 LastPoint，不会向接收方发送坐标。
+
+**验证** 在编辑模式下使用 3DGS 菜单的「验证选点（模拟手柄）」运行几何、按键边沿、重连、清除和坐标回算检查。图片只写入本机 Evidence/Points-*。串流时可选择「限时串流验证（30 秒）」检查 LIVE_POINTING、LIVE_POINTER、LIVE_POINT 和 LIVE_XR 日志。模拟验证不等于控制器、眼动或头显实测。普通 ▶ 没有 30 秒上限。
+
+依据包括本机官方 Skills 仓库的 3.4.0 分支、[手柄与头显映射](https://developer.picoxr.com/document/unity/input-mapping/)、[实时预览](https://developer.picoxr.com/document/unity/preview-app-scenes/)、[眼动追踪](https://developer.picoxr.com/document/unity/eye-tracking/) 和 [Unity Eyes 数据](https://docs.unity3d.com/6000.0/Documentation/ScriptReference/XR.Eyes.TryGetFixationPoint.html)。
+
+### 本机选点验证记录（2026-12-28）
+
+Unity 6000.3.24f1、PICO Integration SDK 3.4.0、Live Preview 1.0.5、RTX 4060 Laptop GPU、DX11、PICO 4 Pro USB 串流。采用已有 PICO XR 跟踪空间和 PC 的 PXR_PTLoader。未切换到 OpenXR 或 Spatial。两次限时验证均用本机已保存的 Map 场景，345 万个高斯、Preview Opacity 0.05、8° 半角、90 Hz、左眼镜像、动态和自适应 LOD 开启。测试时动态壁纸已停止，用户本机的场景变换与 Git 中的预设不同。场景文件、原始日志和图片不随这次交互提交更改。
+
+| 项目 | 首次 14:59 | 最终 15:08 |
+|---|---:|---:|
+| Unity 预热后 9 个三秒窗口平均 FPS | 89.53 | 89.47 |
+| 超过 21 ms 的回调间隔 | 5 / 2,421 | 4 / 2,418 |
+| 头显 PSS 两路平均视频 FPS | 89.68 / 89.68 | 89.36 / 89.29 |
+| 头显有效双路一秒记录 | 19 组 | 14 组 |
+| Windows 最低采样提交余量 | 11,404 MiB | 11,355 MiB |
+
+本机 Evidence/PointTest-1459 和 Evidence/PointTest-1508 下有 host.log 与 device.log。Unity 统计排除首个三秒加载窗口，最终一轮首窗为 58.9 FPS。头显统计使用 PSS 报告的 1920 × 1920 双路视频样本，仅覆盖记录到的区间。最终一轮左、右、头向分别确认 9、2、5 次，清除 2 次，4 次射线未命中。未收到有效真眼动。侧握微调的完整实机手感待验证。
+
+编辑器模拟测试通过了前后表面、坐标镜像与缩放、未命中、长按、重连、清除、摇杆回中、4.86° 偏轴模拟注视和无手柄确认。225 条测试射线中 215 条命中，不能用该比例推断空间精度。索引数组约 27.1 MiB。图像保存在 Evidence/Points-20261228-150633-833。单机位离屏画质图位于 Evidence/Focus-20261228-151025-564，1200 × 680、垂直视角 56°、外围压力 0.35。以同一机位未抽样 RGB 为参考，6° 和 8° 全图 PSNR 分别为 28.79 和 28.93 dB，中心半角 8° 区域分别为 46.13 和 46.12 dB。只反映编码前的单一视角差异。
+
 ## 更换文件
 
 1. 在 Unity 顶部选择「3DGS → 选择 PLY 文件并加载…」。编辑模式会将外部文件复制到 [数据目录](Assets/Office0/Data)，Play 模式只临时加载。导入期间大文件可能让编辑器暂停数秒。
@@ -37,7 +94,7 @@
 | Preview Mirror | 开 | Game 窗口显示左眼。关闭可减少电脑镜像开销，此时 Game 可能是黑色 |
 | Dynamic Lod | 开 | 按视角和投影尺寸选择高斯。关闭后恢复原固定采样 |
 | Prefer Eye Gaze | 开 | 有效 XR Eyes 注视点优先，否则采用头部前向。运行时在 Inspector 或 LIVE_LOD 日志查看当前来源 |
-| Focus Degrees | 6 | 原画区域半角。越大越消耗渲染资源 |
+| Focus Degrees | 8 | 原画区域半角。越大越消耗渲染资源 |
 | Adaptive Lod | 开 | 转头或帧耗时增加时优先降低外围负载，稳定后逐步恢复 |
 
 动态模式保留完整源模型，双眼共享后台排序的选择结果。中心保留原始不透明度和二阶球谐，外围连续过渡并限制绘制半径。可见集随相机移动而变化。低于 50 万个高斯或 Preview Opacity 为 0 时直接用完整模型。超过 4194304 个高斯回退固定采样。Splat Budget 设为 0 可避免全局数量上限对中心区域额外抽样。外围可能出现色块，快速转向时可能有短暂排序误差。原 PLY 不变。

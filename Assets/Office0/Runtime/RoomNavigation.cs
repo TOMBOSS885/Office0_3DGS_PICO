@@ -38,6 +38,9 @@ namespace RoomXR
         readonly List<XRDisplaySubsystem> displays=new List<XRDisplaySubsystem>();
         XRDevice left,right;
         bool snapReady=true,resetHeld;
+#if UNITY_EDITOR_WIN
+        bool blockLeftStick,blockRightStick;
+#endif
         Vector3 initialLocal;
 
         float lastCheck=-10;
@@ -153,6 +156,14 @@ namespace RoomXR
                 if(!left.isValid)left=InputDevices.GetDeviceAtXRNode(XRNode.LeftHand);
                 if(!right.isValid)right=InputDevices.GetDeviceAtXRNode(XRNode.RightHand);
                 move=Axis(left);var r=Axis(right);
+#if UNITY_EDITOR_WIN
+                // While aiming, reserve only the held controller's stick.
+                if(viewer && viewer.previewPass && viewer.pointInteraction){
+                    if(!Application.isFocused)return;
+                    move=PreviewHand.NavigationAxis(move,PreviewHand.Grip(left),ref blockLeftStick);
+                    r=PreviewHand.NavigationAxis(r,PreviewHand.Grip(right),ref blockRightStick);
+                }
+#endif
                 if(Mathf.Abs(r.x)<.28f)snapReady=true;
                 if(snapReady&&Mathf.Abs(r.x)>.70f){
                     transform.RotateAround(view.position,Vector3.up,Mathf.Sign(r.x)*snapDegrees);snapReady=false;

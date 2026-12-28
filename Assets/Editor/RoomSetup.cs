@@ -50,6 +50,22 @@ public class GaussianInspector : Editor
                 else if(v.cloud.Count<500000)
                     EditorGUILayout.HelpBox("模型少于 50 万个高斯，串流保留全视野细节，中心半角仅在动态 LOD 启用时生效。",MessageType.Info);
             }
+            if(v.pointInteraction){
+                if(v.eyeSource && !(v.eyeSource is IPreviewEyeSource))
+                    EditorGUILayout.HelpBox("Eye Source 需要实现 IPreviewEyeSource。",MessageType.Warning);
+                if(v.pointReceiver && !(v.pointReceiver is IScenePointSink))
+                    EditorGUILayout.HelpBox("Point Receiver 需要实现 IScenePointSink。",MessageType.Warning);
+                EditorGUILayout.HelpBox("扳机选射线落点，B / Y 选圆圈，侧握加同侧摇杆微调，X 清除，A 复位。青圈为眼动，琥珀圈为头向。无手柄时可在 Game 中按空格选点。",MessageType.Info);
+                if(v.previewPass){
+                    string source=v.usesEyeGaze?"眼动":v.allowHeadPointer?"头部朝向":"等待眼动";
+                    EditorGUILayout.LabelField("当前指向",source);
+                    if(v.LastPoint is ScenePoint point){
+                        EditorGUILayout.LabelField("已选位置",point.Source.ToString());
+                        EditorGUILayout.Vector3Field("Unity 世界坐标",point.WorldPosition);
+                        EditorGUILayout.Vector3Field("原始 PLY 坐标",point.ModelPosition);
+                    }
+                }
+            }
         }
 #endif
         if(v.cloud)EditorGUILayout.HelpBox($"{v.cloud.Count:N0} 个高斯 · SH {v.cloud.Degree} 阶 · 局部尺寸 {v.cloud.Bounds.size:F2}",MessageType.None);

@@ -1,0 +1,158 @@
+#if UNITY_EDITOR_WIN
+using System;
+using System.IO;
+using Unity.Collections;
+using Unity.Mathematics;
+using UnityEditor;
+using UnityEngine;
+using Object=UnityEngine.Object;
+
+namespace RoomXR
+{
+    // User-invoked edit-mode checks. No Play transition, XR input, added
+    // assets, real event listeners, scene saves or external point transport.
+    static class PointingChecks
+    {
+        const string Menu="3DGS/验证选点（模拟手柄）";
+        static void Check(bool ok,string label){
+            if(!ok)throw new InvalidOperationException("Point test: "+label);
+        }
+
+        static void Geometry(){
+            using var data=new NativeArray<float4>(7,Allocator.Persistent);
+            var points=data;
+            points[0]=new float4(0,0,.4f,.02f);
+            points[1]=new float4(-.002f,0,1.5f,.5f);
+            points[2]=new float4(.002f,0,1.501f,.7f);
+            points[3]=new float4(0,0,3f,1);
+            points[4]=new float4(0,.001f,3.01f,1);
+            points[5]=new float4(-1,0,1,.9f);
+            points[6]=new float4(0,-1,1,.9f);
+            using var grid=new GaussianSurfaceIndex(points,new Bounds(new Vector3(0,0,1.5f),new Vector3(2,2,4)));
+            grid.Complete();
+            var m=Matrix4x4.TRS(new Vector3(3,-1,6),Quaternion.Euler(9,115,3),new Vector3(2,-1,.8f));
+            bool Cast(Vector3 origin,Vector3 direction,float far,out Vector3 p)=>grid.Cast(
+                new Ray(m.MultiplyPoint3x4(origin),m.MultiplyVector(direction)),m,.06f,far,.004f,.012f,out p);
+            Check(Cast(Vector3.zero,Vector3.forward,8,out var p) &&
+                Vector3.Distance(m.inverse.MultiplyPoint3x4(p),Vector3.forward*1.5f)<.003f,"front, scale and Flip Y");
+            Check(!Cast(Vector3.zero,Vector3.forward,1,out _),"finite range");
+            Check(!Cast(Vector3.zero,Vector3.back,8,out _),"empty");
+            Check(Cast(Vector3.forward*5,Vector3.back,8,out p) && m.inverse.MultiplyPoint3x4(p).z>2.99f,"back");
+            Check(Cast(Vector3.forward,Vector3.left,8,out _) && Cast(Vector3.forward,Vector3.down,8,out _),"X / Y");
+            Check(!grid.Cast(new Ray(Vector3.zero,Vector3.forward),Matrix4x4.zero,0,10,0,.01f,out _),"singular");
+            bool blocked=false;
+            Check(PreviewHand.NavigationAxis(Vector2.right,true,ref blocked)==Vector2.zero &&
+                PreviewHand.NavigationAxis(Vector2.right,false,ref blocked)==Vector2.zero &&
+                PreviewHand.NavigationAxis(Vector2.zero,false,ref blocked)==Vector2.zero &&
+                PreviewHand.NavigationAxis(Vector2.right,false,ref blocked)==Vector2.right,"stick interlock");
+            Debug.Log("POINT_CHECK geometry=PASS");
+        }
+
+        [MenuItem(Menu,true)]
+        static bool CanCheck()=>!EditorApplication.isPlayingOrWillChangePlaymode && !EditorApplication.isCompiling;
+        [MenuItem(Menu)]
+        static void Run(){
+            if(!CanCheck() || !PreviewMemory.Check("选点验证",1L<<30))return;
+            Geometry();
+            var v=Object.FindFirstObjectByType<GaussianViewer>();
+            var nav=Object.FindFirstObjectByType<RoomNavigation>();
+            Check(v && v.cloud && nav && nav.head && nav.spawn && !v.mobilePass && !v.previewPass,"room");
+            Check(v.LastPoint==null,"exit Play before simulation");
+            bool draw=v.drawInSceneView,allow=v.allowHeadPointer,eyes=v.usesEyeGaze;
+            var direction=v.focusRay;
+            var original=v.cloud;
+            float pressure=v.lodPressure;
+            var tmp=new GameObject("Point validation"){hideFlags=HideFlags.HideAndDontSave};
+            var rt=new RenderTexture(1200,680,24,RenderTextureFormat.ARGB32);
+            var tex=new Texture2D(rt.width,rt.height,TextureFormat.RGB24,false);
+            var active=RenderTexture.active;
+            string dir="Evidence/Points-"+DateTime.Now.ToString("yyyyMMdd-HHmmss-fff");
+            Directory.CreateDirectory(dir);
+            int calls=0;
+            void Count(ScenePoint point)=>calls++;
+            try{
+                v.drawInSceneView=false;v.allowHeadPointer=true;v.usesEyeGaze=false;v.focusRay=Vector3.forward;
+                v.previewPass=true;v.lodActive=v.dynamicLod && v.previewOpacity>0 && v.cloud.Count>=500000 && v.cloud.Count<=PreviewLod.MaxCount;
+                v.Load(original,false);
+                var camera=tmp.AddComponent<Camera>();
+                camera.CopyFrom(nav.head);camera.enabled=false;camera.stereoTargetEye=StereoTargetEyeMask.None;
+                camera.transform.SetPositionAndRotation(nav.spawn.position,nav.spawn.rotation);
+                camera.targetTexture=rt;camera.aspect=1200f/680f;
+                void Capture(string name){
+                    camera.Render();RenderTexture.active=rt;
+                    tex.ReadPixels(new Rect(0,0,rt.width,rt.height),0,0,false);
+                    File.WriteAllBytes(dir+"/"+name+".png",tex.EncodeToPNG());
+                    RenderTexture.active=active;
+                }
+                Capture("base");
+                var grid=v.GetSurface();
+                Check(grid!=null,"bound");grid.Complete();
+                var point=tmp.AddComponent<PreviewPointing>();
+                point.Initialize(v,camera);
+                var t=camera.transform;
+                var world=v.CloudToWorld;
+                bool Cast(Ray ray,out Vector3 p)=>grid.Cast(ray,world,.06f,v.pointerReach,v.opacityCutoff,v.pickRadius,out p);
+                Ray aim=default;
+                int hits=0;
+                var watch=System.Diagnostics.Stopwatch.StartNew();
+                for(int j=0;j<225;j++){
+                    var ray=new Ray(t.position,t.TransformDirection(new Vector3((j%15-7)*.055f,(j/15-7)*.035f,1)));
+                    if(Cast(ray,out _)){hits++;aim=ray;}
+                }
+                watch.Stop();
+                Debug.Log($"POINT_CHECK rays=225 hits={hits} ms={watch.Elapsed.TotalMilliseconds:F3} indexBytes={grid.Bytes}");
+                Check(hits>0,"spawn looks away from cloud");
+                if(!Cast(new Ray(t.position,t.forward),out _))t.rotation=Quaternion.LookRotation(aim.direction,t.up);
+                Check(Cast(new Ray(t.position,t.forward),out var target),"gaze");
+                PreviewHand Hand(float side){
+                    var pos=t.TransformPoint(side*.21f,-.155f,.48f);
+                    Vector3 aimAt=target+t.right*side*.17f-t.up*.10f;
+                    Quaternion rotation=Quaternion.LookRotation(aimAt-pos,t.up);
+                    if(!Cast(new Ray(pos+rotation*Vector3.forward*.065f,rotation*Vector3.forward),out _))
+                        rotation=Quaternion.LookRotation(target-pos,t.up);
+                    return new PreviewHand{tracked=true,pose=new Pose(pos,rotation*Quaternion.Inverse(Quaternion.Euler(v.pointerEuler)))};
+                }
+                var l=Hand(-1);var r=Hand(1);
+                void Frame(bool space=false)=>point.Step(l,r,space,false,1f/90);
+                v.TestPointSelected+=Count;
+                Frame();Frame();Check(point.HasModels,"PICO models");
+                Capture("head");
+                r.trigger=true;Frame();Frame();
+                Check(calls==1 && v.LastPoint?.Source==PointSource.RightRay,"right edge");
+                var pick=v.LastPoint.Value;
+                Check(Vector3.Distance(world.MultiplyPoint3x4(pick.ModelPosition),pick.WorldPosition)<.001f,"world / model");
+                r.tracked=false;Frame();r.tracked=true;Frame();
+                Check(calls==1,"held on reconnect");
+                r.trigger=false;l.trigger=true;Frame();
+                Check(calls==2 && v.LastPoint?.Source==PointSource.LeftRay,"left trigger");
+                l.trigger=false;l.clear=true;Frame();Check(v.LastPoint==null,"clear");
+                l.clear=false;r.look=true;Frame();Frame();
+                Check(calls==3 && v.LastPoint?.Source==PointSource.HeadForward,"B");
+                r.look=false;v.usesEyeGaze=true;
+                var testDirection=new Vector3(.085f,0,1).normalized;
+                if(Cast(new Ray(t.position,t.TransformDirection(testDirection)),out _))v.focusRay=testDirection;
+                else v.focusRay=t.InverseTransformDirection(aim.direction);
+                Debug.Log($"POINT_CHECK injectedEyeOffset={Vector3.Angle(v.focusRay,Vector3.forward):F2}");
+                Frame();
+                l.look=true;Frame();Check(calls==4 && v.LastPoint?.Source==PointSource.Eyes,"Y");
+                Check(Vector3.Angle(v.LastPoint.Value.WorldPosition-t.position,t.TransformDirection(v.focusRay))<.1f,"gaze axis");
+                Capture("selection");
+                l.look=false;v.usesEyeGaze=false;v.allowHeadPointer=false;Frame();
+                r.look=true;Frame();Check(calls==4,"eye only");
+                v.allowHeadPointer=true;v.focusRay=Vector3.forward;l=r=default;Frame();Frame(true);
+                Check(calls==5 && v.LastPoint?.Source==PointSource.HeadForward,"no hands");
+                v.Load(original,false);Check(v.LastPoint==null,"reload");
+                Debug.Log($"POINT_CHECK PASS simulated=true events={calls} dir={dir}");
+            }finally{
+                v.TestPointSelected-=Count;
+                RenderTexture.active=active;
+                if(tmp.TryGetComponent<PreviewPointing>(out var pointer))pointer.Cleanup();
+                Object.DestroyImmediate(tmp);rt.Release();Object.DestroyImmediate(rt);Object.DestroyImmediate(tex);
+                v.previewPass=v.lodActive=false;v.usesEyeGaze=eyes;v.focusRay=direction;v.lodPressure=pressure;
+                v.drawInSceneView=draw;v.allowHeadPointer=allow;v.Load(original,false);
+                SceneView.RepaintAll();
+            }
+        }
+    }
+}
+#endif

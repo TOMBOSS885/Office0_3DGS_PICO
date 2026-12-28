@@ -61,6 +61,41 @@ namespace RoomXR
         [Range(3f,16f)] public float focusDegrees=8f;
         [Tooltip("根据渲染耗时调整外围采样。中心原画区不参与降级。")]
         public bool adaptiveLod=true;
+        [Header("串流选点 · 仅限电脑串流")]
+        [Tooltip("左右扳机选射线位置，B / Y 选圆圈，侧握加摇杆微调，X 清除。")]
+        public bool pointInteraction=true;
+        [Tooltip("关闭时，仅真实眼动可用时才显示注视圈并允许注视选点。")]
+        public bool allowHeadPointer=true;
+        [Range(.5f,50f)] public float pointerReach=15f;
+        [Tooltip("射线附近搜索高斯中心的基础半径，单位为 Unity 世界单位。")]
+        [Range(.003f,.08f)] public float pickRadius=.012f;
+        [Tooltip("在手柄的本地坐标系中校正射线朝向（度）。")]
+        public Vector3 pointerEuler;
+        [Tooltip("可选。实现 IPreviewEyeSource 的组件，返回相机局部坐标系下的真实眼动方向。")]
+        public MonoBehaviour eyeSource;
+        [Tooltip("可选。实现 IScenePointSink 的组件，仅在用户确认选点时回调。默认不联网。")]
+        public MonoBehaviour pointReceiver;
+        public event Action<ScenePoint> PointSelected;
+        public ScenePoint? LastPoint { get; private set; }
+        internal void ClearPoint()=>LastPoint=null;
+        internal void ConfirmPoint(ScenePoint point){
+            LastPoint=point;
+            // Simulated checks use a separate event and cannot reach any
+            // user code that sends a selected coordinate off the PC.
+            if(!Application.isPlaying){TestPointSelected?.Invoke(point);return;}
+            try{PointSelected?.Invoke(point);}catch(Exception e){Debug.LogException(e,this);}
+            if(pointReceiver && pointReceiver.isActiveAndEnabled && pointReceiver is IScenePointSink sink){
+                try{sink.OnPointSelected(point);}catch(Exception e){Debug.LogException(e,pointReceiver);}
+            }
+        }
+        internal event Action<ScenePoint> TestPointSelected;
+        GaussianSurfaceIndex surface;
+        internal GaussianSurfaceIndex GetSurface(){
+            if(!cloud || bound!=cloud || !previewPass || !mat || !xyz.IsCreated)return null;
+            if(surface==null && PreviewMemory.Check("选点索引",GaussianSurfaceIndex.EstimateBytes(cloud.Count)))
+                surface=new GaussianSurfaceIndex(xyz,cloud.Bounds);
+            return surface;
+        }
         [System.NonSerialized] public bool lodActive;
         [System.NonSerialized] public Vector3 focusRay=Vector3.forward;
         [System.NonSerialized] public float lodPressure=.35f;
@@ -164,6 +199,7 @@ namespace RoomXR
         void Release(){
             game?.Dispose();editor?.Dispose();game=editor=null;
 #if UNITY_EDITOR_WIN
+            surface?.Dispose();surface=null;ClearPoint();
             lod?.Dispose();lod=null;FocusCount=LodUpdates=0;
 #endif
             centers?.Dispose();packed?.Dispose();centers=packed=null;

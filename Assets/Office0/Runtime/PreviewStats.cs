@@ -100,27 +100,43 @@ namespace RoomXR
         PreviewFeedback feedback;
         Quaternion lastHead;
         bool havePose;
+        PreviewPointing pointing;
+        static bool ValidDirection(Vector3 v)=>v.sqrMagnitude>1e-6f && v.sqrMagnitude<1e8f && v.normalized.z>.25f;
         bool TryGaze(out Vector3 ray){
             ray=Vector3.forward;
             if(!viewer.preferEyeGaze)return false;
             var hmd=InputDevices.GetDeviceAtXRNode(XRNode.Head);
             if(!hmd.TryGetFeatureValue(CommonUsages.isTracked,out bool tracked)||!tracked)return false;
+            if(viewer.eyeSource && viewer.eyeSource.isActiveAndEnabled && viewer.eyeSource is IPreviewEyeSource eyeSource){
+                try{
+                    if(eyeSource.TryGetEyeDirection(out var sample) && ValidDirection(sample)){
+                        ray=sample.normalized;
+                        return true;
+                    }
+                }catch(System.Exception ex){
+                    Debug.LogException(ex,viewer.eyeSource);
+                    viewer.eyeSource=null;
+                }
+            }
             if(Time.unscaledTime>=nextScan){
                 nextScan=Time.unscaledTime+2f;
                 InputDevices.GetDevicesWithCharacteristics(InputDeviceCharacteristics.EyeTracking,trackers);
             }
-            // Camera center-eye rotation is head pose. Only use actual XR Eyes data.
+            // A stereo camera transform alone never qualifies as eye tracking.
             for(int j=-1;j<trackers.Count;j++){
                 var device=j<0?hmd:trackers[j];
-                if(!device.isValid||!device.TryGetFeatureValue(CommonUsages.eyesData,out Eyes eyes)||
+                if(!device.isValid || (device.TryGetFeatureValue(CommonUsages.isTracked,out bool valid) && !valid))continue;
+                if(device.TryGetFeatureValue(Unity.XR.PXR.PXR_Usages.combineEyeVector,out var eyesDir) &&
+                   ValidDirection(eyesDir) && (!device.TryGetFeatureValue(Unity.XR.PXR.PXR_Usages.combinedEyePoseStatus,out uint status) || status!=0)){
+                    ray=eyesDir.normalized;return true;
+                }
+                if(!device.TryGetFeatureValue(CommonUsages.eyesData,out Eyes eyes)||
                     !eyes.TryGetFixationPoint(out var fixation))continue;
                 if(!hmd.TryGetFeatureValue(CommonUsages.centerEyePosition,out Vector3 origin)||
                    !hmd.TryGetFeatureValue(CommonUsages.centerEyeRotation,out Quaternion rotation))continue;
                 Vector3 dir=Quaternion.Inverse(rotation)*(fixation-origin);
-                if(!(dir.sqrMagnitude>.001f && dir.sqrMagnitude<1e8f))continue;
-                dir.Normalize();
-                if(!(dir.z>.68f))continue;
-                ray=dir;return true;
+                if(!ValidDirection(dir))continue;
+                ray=dir.normalized;return true;
             }
             return false;
         }
@@ -130,7 +146,7 @@ namespace RoomXR
             viewer.focusRay=gaze && viewer.usesEyeGaze
                 ? Vector3.Slerp(viewer.focusRay,ray,1f-Mathf.Exp(-ms*.055f)) : ray;
             viewer.usesEyeGaze=gaze;
-            if(!viewer.adaptiveLod||pace<30||ms<=0f)return;
+            if(!viewer.lodActive||!viewer.adaptiveLod||pace<30||ms<=0f)return;
             var pose=head.transform.rotation;
             float speed=havePose && ms<100f?Quaternion.Angle(lastHead,pose)*1000f/ms:0;
             lastHead=pose;havePose=true;
@@ -192,6 +208,8 @@ namespace RoomXR
             viewer.drawInSceneView=false;
             source=viewer.cloud;
             reduced=Prepare(viewer);
+            pointing=gameObject.AddComponent<PreviewPointing>();
+            pointing.Initialize(viewer,head);
             // Only the optional diagnostic workspace supplies session overrides.
             int requested=UnityEditor.SessionState.GetInt("RoomXR.Preview.Target",-1);
             int queued=UnityEditor.SessionState.GetInt("RoomXR.Preview.Queue",1);
@@ -210,6 +228,7 @@ namespace RoomXR
             Debug.Log($"LIVE_PLAY gpu={SystemInfo.graphicsDeviceName} cloud={viewer.cloud.Count} SH={Mathf.Min(viewer.cloud.Degree,viewer.shDegree)} mobile={viewer.mobilePass} mirror={viewer.previewMirror} degrees={viewer.focusDegrees} opacity={viewer.previewOpacity}");
         }
         void OnDestroy(){
+            if(pointing){pointing.enabled=false;Destroy(pointing);}
             if(!configured)return;
             Application.targetFrameRate=oldTarget;QualitySettings.maxQueuedFrames=oldQueue;
             QualitySettings.vSyncCount=oldSync;QualitySettings.antiAliasing=oldAA;
@@ -228,7 +247,7 @@ namespace RoomXR
             double now=Time.realtimeSinceStartupAsDouble;
             float ms=(float)((now-last)*1000);
             last=now;
-            if(viewer.lodActive)UpdateDetail(ms);
+            if(viewer.lodActive || viewer.pointInteraction)UpdateDetail(ms);
             if(samples<intervals.Length)intervals[samples++]=ms;
             frames++;
             if(ms>21f)late++;
