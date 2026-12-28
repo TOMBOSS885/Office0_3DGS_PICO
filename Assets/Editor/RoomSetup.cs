@@ -43,7 +43,13 @@ public class GaussianInspector : Editor
                 EditorGUILayout.HelpBox("PICO Live Preview · "+SystemInfo.graphicsDeviceName+
                     (v.previewMirror?" · 左眼镜像":" · 已关闭电脑镜像，Game 窗口可能为黑色")+"。请在 PICO Developer Center 确认接收状态。",MessageType.Info);
             if(v.lodActive)
-                EditorGUILayout.HelpBox($"动态 LOD · {(v.usesEyeGaze?"眼动注视点":"头部朝向中心")} · 中心 {v.FocusCount:N0} / 可见 {v.VisibleCount:N0} · 外围降载 {v.lodPressure:P0}",MessageType.Info);
+                EditorGUILayout.HelpBox($"动态 LOD · {(v.usesEyeGaze?"眼动注视点":"头部朝向中心")} · 半角 {v.focusDegrees:0.##}° · 中心 {v.FocusCount:N0} / 可见 {v.VisibleCount:N0} · 外围调节强度 {v.lodPressure:P0}",MessageType.Info);
+            else if(v.cloud && (!Application.isPlaying || v.previewPass) && !v.fastPreview){
+                if(v.previewOpacity<=0)
+                    EditorGUILayout.HelpBox("Preview Opacity 为 0，串流使用原画，动态 LOD 和中心半角不生效。大模型可能掉帧。",MessageType.Info);
+                else if(v.cloud.Count<500000)
+                    EditorGUILayout.HelpBox("模型少于 50 万个高斯，串流保留全视野细节，中心半角仅在动态 LOD 启用时生效。",MessageType.Info);
+            }
         }
 #endif
         if(v.cloud)EditorGUILayout.HelpBox($"{v.cloud.Count:N0} 个高斯 · SH {v.cloud.Degree} 阶 · 局部尺寸 {v.cloud.Bounds.size:F2}",MessageType.None);
@@ -53,25 +59,50 @@ public static class RoomSetup
 {
     public const string ScenePath="Assets/Scenes/GaussianRoom.unity";
     static GaussianViewer Active()=>Object.FindFirstObjectByType<GaussianViewer>();
+    // Keep distinct captures with the same filename. Compare at most two
+    // small chunks in memory, even for multi-hundred-MB PLYs.
+    static bool SameFile(string a,string b){
+        if(!File.Exists(b) || new FileInfo(a).Length!=new FileInfo(b).Length)return false;
+        using var x=File.OpenRead(a);
+        using var y=File.OpenRead(b);
+        var left=new byte[128*1024];var right=new byte[left.Length];
+        int n;
+        while((n=x.Read(left,0,left.Length))>0){
+            int offset=0;
+            while(offset<n){
+                int read=y.Read(right,offset,n-offset);
+                if(read==0)return false;
+                offset+=read;
+            }
+            if(!left.AsSpan(0,n).SequenceEqual(right.AsSpan(0,n)))return false;
+        }
+        return y.ReadByte()==-1;
+    }
     [MenuItem("3DGS/选择 PLY 文件并加载...")]
     public static void ChooseFile(){
         string path=EditorUtility.OpenFilePanel("打开一个 3DGS PLY","","ply");
         if(string.IsNullOrEmpty(path))return;
         try{
+            var inside=FileUtil.GetProjectRelativePath(path);
+            bool external=string.IsNullOrEmpty(inside)||!inside.StartsWith("Assets/",StringComparison.OrdinalIgnoreCase);
+            string candidate=external?"Assets/Office0/Data/"+Path.GetFileName(path):inside;
+            if(!external || SameFile(path,candidate)){
+                var existing=AssetDatabase.LoadAssetAtPath<GaussianCloud>(candidate);
+                if(existing){Use(existing);return;}
+            }
             if(EditorApplication.isPlaying){
                 var v=Active();if(!v)throw new Exception("请先打开 GaussianRoom 场景。");
                 v.OpenFile(path);return;
             }
-            var inside=FileUtil.GetProjectRelativePath(path);
-            if(string.IsNullOrEmpty(inside)||!inside.StartsWith("Assets/",StringComparison.OrdinalIgnoreCase)){
-                inside=AssetDatabase.GenerateUniqueAssetPath("Assets/Office0/Data/"+Path.GetFileName(path));
+            if(external){
+                inside=AssetDatabase.GenerateUniqueAssetPath(candidate);
                 File.Copy(path,inside);
             }
             CloudDrop.suppress=true;
             try{AssetDatabase.ImportAsset(inside,ImportAssetOptions.ForceSynchronousImport);}
             finally{CloudDrop.suppress=false;}
             var asset=AssetDatabase.LoadAssetAtPath<GaussianCloud>(inside);
-            if(!asset)throw new InvalidDataException("导入失败。请选择包含透明度、旋转、尺度和球谐系数的非压缩 3DGS PLY。");
+            if(!asset)throw new InvalidDataException("导入失败。请在 Console 查看具体原因。若高斯数量超过上限，选中 PLY，检查 Inspector 中的 Vertex Limit。");
             Use(asset);
         }catch(Exception ex){EditorUtility.DisplayDialog("3DGS",ex.Message,"确定");}
     }
