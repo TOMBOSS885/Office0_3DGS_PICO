@@ -13,7 +13,14 @@ namespace RoomXR
         [SerializeField] Bounds bounds;
         [SerializeField] int degree;
         [SerializeField] int words;
-        public int Count => centers == null ? 0 : centers.Length;
+        public int Count => centers?.Length ?? streamedCount;
+        [NonSerialized] int streamedCount;
+#if UNITY_EDITOR_WIN
+        // The live renderer owns the NativeArrays and buffers, never the serialized PLY asset.
+        internal void DescribeStream(int count,Bounds box){
+            streamedCount=count;bounds=box;degree=2;words=18;
+        }
+#endif
         public Bounds Bounds => bounds;
         public int Degree => degree;
         public int Words => words;

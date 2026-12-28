@@ -190,9 +190,11 @@ namespace RoomXR
             var camera=Camera.main;
             if(!camera || camera.TryGetComponent<PreviewStats>(out _))return;
             var viewer=FindFirstObjectByType<GaussianViewer>();
-            if(!viewer || !viewer.cloud || viewer.mobilePass)return;
+            bool live=LiveMapping.Enabled && !UsbGazeCheck.Requested;
+            if(!viewer || (!viewer.cloud && !live) || viewer.mobilePass)return;
             var loader=XRGeneralSettings.Instance?.Manager?.activeLoader;
-            if(!loader || loader.GetType().FullName!="Unity.XR.PICO.LivePreview.PXR_PTLoader")return;
+            bool pico=loader && loader.GetType().FullName=="Unity.XR.PICO.LivePreview.PXR_PTLoader";
+            if(!pico && !live)return;
             if(UsbGazeCheck.Requested){
                 viewer.enabled=false;
                 var nav=FindFirstObjectByType<RoomNavigation>();
@@ -200,12 +202,16 @@ namespace RoomXR
                 camera.gameObject.AddComponent<UsbGazeCheck>();
                 return;
             }
-            camera.gameObject.AddComponent<PreviewStats>();
+            if(live){
+                var mapping=camera.gameObject.AddComponent<LiveMapping>();
+                mapping.Initialize(viewer,camera,pico);
+            }
+            if(pico)camera.gameObject.AddComponent<PreviewStats>();
         }
         void Start(){
             head=GetComponent<Camera>();viewer=FindFirstObjectByType<GaussianViewer>();
-            if(!viewer || !viewer.cloud){enabled=false;return;}
-            if(!PreviewMemory.Check("串流初始化",(long)viewer.cloud.Count*(16+viewer.cloud.Words*4+48))){
+            if(!viewer || (!viewer.cloud && !viewer.IsLive)){enabled=false;return;}
+            if(!viewer.IsLive && !PreviewMemory.Check("串流初始化",(long)viewer.cloud.Count*(16+viewer.cloud.Words*4+48))){
                 viewer.SuspendForMemory();
                 enabled=false;
                 UnityEditor.EditorApplication.isPlaying=false;
@@ -219,7 +225,7 @@ namespace RoomXR
             QualitySettings.vSyncCount=0;QualitySettings.antiAliasing=0;
             viewer.drawInSceneView=false;
             source=viewer.cloud;
-            reduced=Prepare(viewer);
+            if(!viewer.IsLive)reduced=Prepare(viewer);
             viewer.requireTrackedEyes=UsbGazeSource.Enabled;
             if(viewer.requireTrackedEyes && viewer.preferEyeGaze && !viewer.eyeSource)
                 viewer.usbEyes=gameObject.AddComponent<UsbGazeSource>();
@@ -241,7 +247,7 @@ namespace RoomXR
             Debug.Log($"LIVE_TEST fast={viewer.fastPreview}");
             start=Time.realtimeSinceStartup;
             warmupUntil=start+2f;
-            Debug.Log($"LIVE_PLAY gpu={SystemInfo.graphicsDeviceName} cloud={viewer.cloud.Count} SH={Mathf.Min(viewer.cloud.Degree,viewer.shDegree)} mobile={viewer.mobilePass} mirror={viewer.previewMirror} degrees={viewer.focusDegrees} opacity={viewer.previewOpacity}");
+            Debug.Log($"LIVE_PLAY gpu={SystemInfo.graphicsDeviceName} cloud={(viewer.cloud?viewer.cloud.Count:0)} SH={Mathf.Min(viewer.cloud?viewer.cloud.Degree:2,viewer.shDegree)} mobile={viewer.mobilePass} mirror={viewer.previewMirror} degrees={viewer.focusDegrees} opacity={viewer.previewOpacity}");
         }
         void OnDestroy(){
             if(pointing){pointing.enabled=false;Destroy(pointing);}

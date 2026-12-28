@@ -9,7 +9,7 @@ using Unity.Mathematics;
 namespace RoomXR
 {
     [ExecuteAlways,DisallowMultipleComponent]
-    public sealed class GaussianViewer : MonoBehaviour
+    public sealed partial class GaussianViewer : MonoBehaviour
     {
         public enum Handedness { None,FlipX,FlipY,FlipZ }
         [Tooltip("Drop an imported 3DGS PLY here.")] public GaussianCloud cloud;
@@ -156,6 +156,9 @@ namespace RoomXR
         View game,editor;
         public Matrix4x4 CloudToWorld {
             get {
+#if UNITY_EDITOR_WIN
+                if(IsLive)return liveTransform;
+#endif
                 Vector3 v=Vector3.one;
                 if(axis!=Handedness.None)v[(int)axis-1]=-1;
                 var placement=cloud==stagedCloud && exampleAlignment ? exampleAlignment:transform;
@@ -173,12 +176,18 @@ namespace RoomXR
             }
         }
         public void OpenFile(string path){
+#if UNITY_EDITOR_WIN
+            if(IsLive)throw new InvalidOperationException("请先退出实时建图再加载静态文件。");
+#endif
             var data=GaussianPly.Load(path);
             if(owned)DisposeOwned(owned);
             owned=data;
             Load(data,autoFrameNewFiles);
         }
         public void Load(GaussianCloud data,bool frame){
+#if UNITY_EDITOR_WIN
+            if(IsLive)throw new InvalidOperationException("请先退出实时建图再加载静态文件。");
+#endif
             cloud=data; Release();
             if(owned && data!=owned){DisposeOwned(owned);owned=null;}
             if(frame && cloud)Frame();
@@ -199,6 +208,9 @@ namespace RoomXR
             if(Application.isPlaying)Destroy(o);else DestroyImmediate(o);
         }
         void Release(){
+#if UNITY_EDITOR_WIN
+            if(IsLive)ReleaseLiveBuffers();
+#endif
             game?.Dispose();editor?.Dispose();game=editor=null;
 #if UNITY_EDITOR_WIN
             surface?.Dispose();surface=null;ClearPoint();
@@ -251,12 +263,30 @@ namespace RoomXR
                 Buffer.BlockCopy(cloud.Packed,offset*4,scratch,0,length*4);
                 packed.SetData(scratch,0,offset,length);
             }
+            CreateMaterial(n);
+            if(mobilePass){
+                mat.EnableKeyword("ROOM_MOBILE");
+                quadIndices=new GraphicsBuffer(GraphicsBuffer.Target.Index,checked(n*6),4);
+                var ids=scratch.Length>=6?scratch:new uint[6];
+                for(int first=0;first<n;first+=ids.Length/6){
+                    int count=Math.Min(ids.Length/6,n-first);
+                    for(int i=0;i<count;++i){
+                        int k=6*i;uint b=(uint)(first+i)*4;
+                        ids[k]=b;ids[k+1]=b+1;ids[k+2]=b+2;
+                        ids[k+3]=b+2;ids[k+4]=b+1;ids[k+5]=b+3;
+                    }
+                    quadIndices.SetData(ids,0,first*6,count*6);
+                }
+            }
+            Status=$"{cloud.name} / {n:N0} splats";
+        }
+        void CreateMaterial(int n){
             mat=new Material(shader){hideFlags=HideFlags.HideAndDontSave,enableInstancing=true};
             mat.SetBuffer("_Centers",centers);mat.SetBuffer("_Data",packed);mat.SetInt("_Words",cloud.Words);
 #if UNITY_EDITOR_WIN
             if(previewPass && !mobilePass){
                 if(lodActive && n<=PreviewLod.MaxCount){
-                    lod=new PreviewLod(cloud);
+                    if(!IsLive)lod=new PreviewLod(cloud);
                     mat.EnableKeyword("ROOM_LOD");
                 }else mat.EnableKeyword("ROOM_PREVIEW");
                 // The full-resolution and fixed paths use plain 32-bit IDs,
@@ -273,21 +303,6 @@ namespace RoomXR
                 Debug.Log($"LIVE_BUFFERS quadIndexBytes={block.Length*2} lodAttributeBytes={lod?.AttributeBytes??0}");
             }
 #endif
-            if(mobilePass){
-                mat.EnableKeyword("ROOM_MOBILE");
-                quadIndices=new GraphicsBuffer(GraphicsBuffer.Target.Index,checked(n*6),4);
-                var ids=scratch.Length>=6?scratch:new uint[6];
-                for(int first=0;first<n;first+=ids.Length/6){
-                    int count=Math.Min(ids.Length/6,n-first);
-                    for(int i=0;i<count;++i){
-                        int k=6*i;uint b=(uint)(first+i)*4;
-                        ids[k]=b;ids[k+1]=b+1;ids[k+2]=b+2;
-                        ids[k+3]=b+2;ids[k+4]=b+1;ids[k+5]=b+3;
-                    }
-                    quadIndices.SetData(ids,0,first*6,count*6);
-                }
-            }
-            Status=$"{cloud.name} / {n:N0} splats";
         }
         [BurstCompile(FloatMode=FloatMode.Fast)]
         struct Sort : IJob
@@ -330,6 +345,7 @@ namespace RoomXR
             if(!cloud){if(bound)Release();return;}
 #if UNITY_EDITOR_WIN
             if(UnityEditor.EditorApplication.timeSinceStartup<retryBindAt || !PreviewMemory.CanRender(this))return;
+            if(IsLive && (scene || !mat || bound!=cloud || mat.shader!=shader))return;
 #endif
             if(bound!=cloud|| (mat&&mat.shader!=shader))Bind();
             if(!mat)return;
@@ -404,7 +420,15 @@ namespace RoomXR
             }
             if(!scene)VisibleCount=view.count;
             if(view.count==0)return;
+#if UNITY_EDITOR_WIN
+            if(IsLive && !scene)LiveDrawnFrame=LiveFrame;
+#endif
             var props=view.props;
+#if UNITY_EDITOR_WIN
+            if(IsLive){
+                props.SetBuffer("_Centers",centers);props.SetBuffer("_Data",packed);
+            }
+#endif
             props.SetMatrix("_CloudToWorld",m);props.SetMatrix("_WorldToCloud",m.inverse);
             props.SetFloat("_Bands",Mathf.Min(shDegree,cloud.Degree));
             props.SetFloat("_Footprint",footprint);props.SetBuffer("_Order",view.sorted);

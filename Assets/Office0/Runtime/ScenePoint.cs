@@ -12,8 +12,12 @@ namespace RoomXR
         public readonly Vector3 WorldPosition, ModelPosition;
         public readonly PointSource Source;
         public readonly string Model;
+        // Empty and zero for the static control. Never infer a live ID from a PLY slot.
+        public readonly string MapId;
+        public readonly int MapFrame;
         public readonly long UnixMilliseconds;
-        public ScenePoint(Vector3 world,Vector3 model,PointSource source,string name){
+        public ScenePoint(Vector3 world,Vector3 model,PointSource source,string name,string mapId="",int mapFrame=0){
+            MapId=mapId;MapFrame=mapFrame;
             WorldPosition=world;ModelPosition=model;Source=source;Model=name;
             UnixMilliseconds=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         }

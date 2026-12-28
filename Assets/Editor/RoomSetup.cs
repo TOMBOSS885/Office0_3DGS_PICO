@@ -19,7 +19,11 @@ public class GaussianInspector : Editor
     public override void OnInspectorGUI(){
         var v=(GaussianViewer)target;
 #if UNITY_EDITOR_WIN
-        if(!Application.isBatchMode)UsbGazeMenu.Draw(v);
+        if(!Application.isBatchMode){
+            LiveMapMenu.Draw(v);
+            UsbGazeMenu.Draw(v);
+            if(v.IsLive)return;
+        }
 #endif
         EditorGUILayout.HelpBox("选择一个 3DGS PLY，或将 Project 中的 PLY 拖入 Cloud。可在 Play 模式下预览。",MessageType.Info);
         if(GUILayout.Button("选择 PLY 文件…",GUILayout.Height(32)))RoomSetup.ChooseFile();
@@ -94,6 +98,9 @@ public static class RoomSetup
     }
     [MenuItem("3DGS/选择 PLY 文件并加载...")]
     public static void ChooseFile(){
+#if UNITY_EDITOR_WIN
+        if(LiveMapping.Active){Debug.LogWarning("请先退出实时建图再加载 PLY。");return;}
+#endif
         string path=EditorUtility.OpenFilePanel("打开一个 3DGS PLY","","ply");
         if(string.IsNullOrEmpty(path))return;
         try{
@@ -125,6 +132,9 @@ public static class RoomSetup
     [MenuItem("Assets/3DGS/在当前场景加载")]
     static void Selected()=>Use(Selection.activeObject as GaussianCloud);
     public static void Use(GaussianCloud cloud){
+#if UNITY_EDITOR_WIN
+        if(LiveMapping.Active){Debug.LogWarning("请先退出实时建图再切换 PLY。");return;}
+#endif
         if(!cloud)return;
         var v=Active();
         if(!v){Debug.LogError("请先打开 GaussianRoom 场景。");return;}

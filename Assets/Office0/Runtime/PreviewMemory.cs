@@ -58,13 +58,14 @@ namespace RoomXR
             if(state==PlayModeStateChange.EnteredEditMode){stopping=false;return;}
             if(state!=PlayModeStateChange.ExitingEditMode)return;
             var viewer=UnityEngine.Object.FindFirstObjectByType<GaussianViewer>();
-            if(!viewer || !viewer.cloud)return;
-            long bytes=(long)viewer.cloud.Count*(viewer.cloud.Words*4+16);
+            bool live=LiveMapping.Enabled && !UsbGazeCheck.Requested;
+            if(!viewer || (!viewer.cloud && !live))return;
+            long bytes=live?1L<<29:(long)viewer.cloud.Count*(viewer.cloud.Words*4+16);
             viewer.ReleaseEditView();
             // Before a large preview, let Unity retire idle import workers
             // if headroom is close to the existing Play gate. Never kill a
             // process, run this inside XR frames or change saved settings.
-            if(viewer.cloud.Count>=500000 && !EditorApplication.isUpdating && !EditorApplication.isCompiling &&
+            if((live || viewer.cloud.Count>=500000) && !EditorApplication.isUpdating && !EditorApplication.isCompiling &&
                 Read(out var before,out var free) && !Enough(before,free,(ulong)(2*bytes)+GiB+(GiB>>1))){
                 int desired=AssetDatabase.DesiredWorkerCount;
                 try{

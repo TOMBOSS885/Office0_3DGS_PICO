@@ -113,7 +113,10 @@ namespace RoomXR
         internal void Step(PreviewHand l,PreviewHand r,bool keyLook,bool keyClear,float dt){
             var surface=viewer.GetSurface();
             if(surface!=index || cloud!=viewer.cloud){
-                ResetInput();viewer.ClearPoint();index=surface;cloud=viewer.cloud;
+                if(!viewer.IsLive || cloud!=viewer.cloud){
+                    ResetInput();viewer.ClearPoint();
+                }
+                index=surface;cloud=viewer.cloud;
             }
             if(surface==null){ResetInput();return;}
             bool ready=surface.Ready;
@@ -178,7 +181,8 @@ namespace RoomXR
             return hit;
         }
         void Confirm(Vector3 point,Matrix4x4 matrix,PointSource source){
-            var result=new ScenePoint(point,matrix.inverse.MultiplyPoint3x4(point),source,cloud.name);
+            var result=new ScenePoint(point,matrix.inverse.MultiplyPoint3x4(point),source,cloud.name,
+                viewer.LiveId,viewer.LiveFrame);
             selectedAt=Time.unscaledTime;
             switch(source){
                 case PointSource.Eyes:eyePicks++;break;
@@ -190,7 +194,7 @@ namespace RoomXR
                 UnityEditor.SessionState.SetString(SummaryKey,
                     $"眼动 {eyePicks}   左手 {leftPicks}   右手 {rightPicks}   头向 {headPicks}");
             viewer.ConfirmPoint(result);
-            Debug.Log($"{(Application.isPlaying?"LIVE_POINT":"TEST_POINT")} source={source} confirmed={++records}");
+            Debug.Log($"{(Application.isPlaying?"LIVE_POINT":"TEST_POINT")} source={source} confirmed={++records} mapFrame={result.MapFrame}");
         }
     }
 }

@@ -80,7 +80,8 @@ internal static class PreviewMonitor
                 Attach();
                 Write("INFO","[启动] Unity "+Application.unityVersion+"   "+SystemInfo.graphicsDeviceType+"   "+SystemInfo.graphicsDeviceName);
                 Write("INFO","[请求] "+(UsbGazeCheck.Requested?"标靶诊断":UsbGazeSource.Enabled?"USB 眼动 + 手柄":"原版输入 + 手柄")+"   等待 PICO Live Preview");
-                if(!v.cloud)Write("WAIT","[模型] 未指定 Gaussian Cloud，请选择 PLY 文件");
+                if(LiveMapping.Enabled && !UsbGazeCheck.Requested)Write("INFO","[实时建图] "+LiveMapping.Dataset+"   /   等待首个实时版本");
+                else if(!v.cloud)Write("WAIT","[模型] 未指定 Gaussian Cloud，请选择 PLY 文件");
                 if(AutoOpen){
                     OpenConsole(file);
                     SessionState.SetBool(Key+"Show",true);
@@ -128,6 +129,7 @@ internal static class PreviewMonitor
         Write("WAIT","[启动取消] 未进入播放，请查看 Unity Console 中的启动提示");
         PreviewCheck.CancelPending();
         UsbGazeCheck.CancelPending();
+        LiveMapping.AutoCheck=false;
         Finish();
     }
     static void Detach(){
@@ -239,7 +241,7 @@ internal static class PreviewMonitor
                 viewer.pointInteraction && (viewer.usesEyeGaze || !viewer.requireTrackedEyes),periodic);
             bool sink=viewer.pointReceiver && viewer.pointReceiver.isActiveAndEnabled && viewer.pointReceiver is IScenePointSink;
             State("发送接口",sink?"已绑定本地接收组件，外部服务状态未知":viewer.pointReceiver?"接收组件未启用或类型不符":"未绑定接收组件，默认仅本地选点",!viewer.pointReceiver||sink);
-        }else if(!UsbGazeCheck.Requested)State("3DGS","没有可用模型",false);
+        }else if(!UsbGazeCheck.Requested)State("3DGS",LiveMapping.Active?"等待建图首帧":"没有可用模型",false);
         if(periodic && PreviewMemory.Read(out var commit,out var ram))
             Write(PreviewMemory.Enough(commit,ram,512UL<<20)?"INFO":"WAIT",$"[内存] 剩余提交 {commit>>20} MiB   可用 RAM {ram>>20} MiB");
     }
@@ -263,7 +265,9 @@ internal static class PreviewMonitor
             return;
         }
         if(!line.StartsWith("LIVE_",StringComparison.Ordinal) || line.Length>480)return;
-        if(line.StartsWith("LIVE_MEMORY ")){
+        if(line.StartsWith("LIVE_MAPVR ")){
+            Write(line.Contains("error=")||line.Contains("safety=")?"WAIT":"INFO","[实时建图] "+line.Substring(11));
+        }else if(line.StartsWith("LIVE_MEMORY ")){
             Write("INFO",$"[内存] 请求回收空闲导入进程   提交余量 {Value(line,"before")} → {Value(line,"after")} MiB   已恢复配置 {Value(line,"workersRestored")}");
         }else if(line.StartsWith("LIVE_XR ")){
             lastFps=Value(line,"fps");
@@ -284,7 +288,7 @@ internal static class PreviewMonitor
             Write("EVENT","[按键] "+buttons+(Value(line,"ready")=="True"?"":"   正在准备表面索引"));
         }else if(line.StartsWith("LIVE_POINT source=")){
             selections++;
-            Write("EVENT","[选中] "+Value(line,"source")+"   第 "+selections+" 次");
+            Write("EVENT","[选中] "+Value(line,"source")+"   第 "+selections+" 次   所属地图帧 "+Value(line,"mapFrame"));
         }else if(line=="LIVE_POINT cleared")Write("EVENT","[选点] 已清除");
         else if(line.StartsWith("LIVE_POINT skipped="))Write("WAIT",line.Contains("no-surface")?"[选点] 射线未命中表面":"[选点] 注视无效、刚恢复或未命中表面");
         else if(line.StartsWith("LIVE_CHECK "))Write("INFO","[限时检查] "+line.Substring(11));

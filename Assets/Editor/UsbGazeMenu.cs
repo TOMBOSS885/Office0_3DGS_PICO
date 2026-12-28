@@ -57,7 +57,7 @@ static class UsbGazeMenu
                 else if(!viewer.previewPass){
                     EditorGUILayout.HelpBox("在头显中启动 PicoFacialBridge（仅 USB、独立视线）。PDC 已连接后，按 Unity 顶部 ▶ 进入房间。",MessageType.Info);
                     using(new EditorGUI.DisabledScope(!CanTest())){
-                        if(GUILayout.Button("当前房间 · 限时串流 30 秒"))PreviewCheck.Start();
+                        if(!LiveMapping.Enabled && GUILayout.Button("当前房间 · 限时串流 30 秒"))PreviewCheck.Start();
                         diagnostics=EditorGUILayout.Foldout(diagnostics,"可选诊断",true);
                         if(diagnostics){
                             if(GUILayout.Button("九点跟随 · 不绘制模型"))CheckEyes();

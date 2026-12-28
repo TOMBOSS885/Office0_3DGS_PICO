@@ -21,14 +21,14 @@ namespace RoomXR
         NativeArray<int> hist,focus;
         public int FocusCount=>focus[0];
 
-        public PreviewLod(GaussianCloud cloud){
-            blocks=math.clamp((cloud.Count+131071)/131072,1,32);
+        public PreviewLod(GaussianCloud cloud):this(cloud.Count,cloud.Words,cloud.Packed){}
+        internal PreviewLod(int count,int words,byte[] bytes){
+            blocks=math.clamp((count+131071)/131072,1,32);
             hist=new NativeArray<int>(blocks*BinCount,Allocator.Persistent);
             focus=new NativeArray<int>(blocks,Allocator.Persistent);
-            scales=new NativeArray<ushort>(cloud.Count,Allocator.Persistent,NativeArrayOptions.UninitializedMemory);
-            int stride=cloud.Words*4;
-            var bytes=cloud.Packed;
-            for(int i=0;i<cloud.Count;i++){
+            scales=new NativeArray<ushort>(count,Allocator.Persistent,NativeArrayOptions.UninitializedMemory);
+            int stride=words*4;
+            for(int i=0;i<count;i++){
                 int k=(i+1)*stride-4;
                 scales[i]=(ushort)(bytes[k]|(bytes[k+1]<<8));
             }
