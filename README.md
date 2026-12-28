@@ -4,6 +4,12 @@
 
 只用键鼠时，可在 Edit → Project Settings → XR Plug-in Management → PC 选项卡关闭 Initialize XR on Startup。恢复串流时重新勾选。桌面模式在 Game 视图内拖动鼠标转头，WASD 移动，Q / E 升降，Shift 加速，滚轮前后移动，F 完整取景，R 复位，H 隐藏提示。
 
+## Office0 实时建图
+
+在 **3DGS → 场景来源** 选择「实时建图 · Office0 2000 帧」后按 ▶。普通播放结束后仍可探索。要做实验，使用「完整验证并自动停止」。在 **Gaussian Scene** 的 Inspector 里可选 100 帧、速度、预设、内存和本机路径。**P** 暂停或继续输入，头显保持可探索。切回「静态 PLY 对照」后使用原出生点。
+
+[本地环境、实测基线、暂停恢复和全程验收步骤](Docs/Office0Live.md)
+
 ## 静态 PLY 一键设置出生点
 
 1. 在编辑模式下选 **3DGS → 场景来源 → 静态 PLY 对照**，确认已加载想看的 PLY。选中 **Gaussian Scene**，勾选 **Draw In Scene View** 即可在 Scene 里看到模型。
