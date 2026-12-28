@@ -72,9 +72,12 @@ namespace RoomXR
         float selectedAt,reportAt;
         bool wasReady,hadEyes;
         GaussianCloud cloud;
-        int records;
+        int records,eyePicks,leftPicks,rightPicks,headPicks;
+        const string SummaryKey="RoomXR.LastPointingSummary";
+        public static string LastSummary=>UnityEditor.SessionState.GetString(SummaryKey,"");
         public void Initialize(GaussianViewer v,Camera camera){
             viewer=v;head=camera;tracking=camera.transform.parent;
+            if(Application.isPlaying)UnityEditor.SessionState.EraseString(SummaryKey);
         }
         internal bool HasModels=>graphics!=null && graphics.ModelsLoaded;
         internal void Cleanup(){
@@ -125,30 +128,34 @@ namespace RoomXR
             bool lHit=Aim(true,l,left.trim,toWorld,out var lPoint);
             bool rHit=Aim(false,r,right.trim,toWorld,out var rPoint);
             bool eyes=viewer.usesEyeGaze;
-            bool show=eyes || viewer.allowHeadPointer;
+            bool show=eyes || (viewer.allowHeadPointer && !viewer.requireTrackedEyes);
             var gaze=new Ray(head.transform.position,head.transform.TransformDirection(eyes?viewer.focusRay:Vector3.forward));
             Vector3 center=default;
             bool gHit=show && Cast(gaze,toWorld,out center);
             if(!gHit)center=gaze.GetPoint(Mathf.Min(viewer.pointerReach,2f));
             graphics.Gaze(show,eyes,center,gHit);
+            if(Application.isPlaying && (leftDown || rightDown || b || y || keyLook || x || keyClear))
+                Debug.Log($"LIVE_BUTTON LT={leftDown} RT={rightDown} B={b} Y={y} space={keyLook} clear={x||keyClear} ready={ready&&wasReady} hitL={lHit} hitR={rHit} hitGaze={gHit}");
             if(x || keyClear){
                 viewer.ClearPoint();
                 Debug.Log(Application.isPlaying?"LIVE_POINT cleared":"TEST_POINT cleared");
             }
             else if(ready && wasReady){
-                // Never substitute a head point on the frame an eye sample drops.
-                if(y || b || keyLook){
-                    if(gHit && eyes==hadEyes)Confirm(center,toWorld,eyes?PointSource.Eyes:PointSource.HeadForward);
-                    else if(Application.isPlaying)Debug.Log("LIVE_POINT skipped=unavailable-or-unstable-gaze");
-                }else if(rightDown || leftDown){
+                // One confirmation per frame. An explicit trigger press
+                // wins over a simultaneous B/Y, even if its own ray misses.
+                if(rightDown || leftDown){
                     if(rightDown && rHit)Confirm(rPoint,toWorld,PointSource.RightRay);
                     else if(leftDown && lHit)Confirm(lPoint,toWorld,PointSource.LeftRay);
                     else if(Application.isPlaying)Debug.Log("LIVE_POINT skipped=no-surface");
+                }else if(y || b || keyLook){
+                    // A missing eye sample must never become a head selection.
+                    if(gHit && eyes==hadEyes)Confirm(center,toWorld,eyes?PointSource.Eyes:PointSource.HeadForward);
+                    else if(Application.isPlaying)Debug.Log("LIVE_POINT skipped=unavailable-or-unstable-gaze");
                 }
             }
             hadEyes=eyes;wasReady=ready;
             var last=viewer.LastPoint;
-            graphics.Selection(last.HasValue,last.HasValue?toWorld.MultiplyPoint3x4(last.Value.ModelPosition):default,
+            graphics.Selection(last?.Source,last.HasValue?toWorld.MultiplyPoint3x4(last.Value.ModelPosition):default,
                 Mathf.Clamp01(1-(Time.unscaledTime-selectedAt)*3));
             if(Application.isPlaying && Time.unscaledTime>=reportAt){
                 reportAt=Time.unscaledTime+3f;
@@ -173,6 +180,15 @@ namespace RoomXR
         void Confirm(Vector3 point,Matrix4x4 matrix,PointSource source){
             var result=new ScenePoint(point,matrix.inverse.MultiplyPoint3x4(point),source,cloud.name);
             selectedAt=Time.unscaledTime;
+            switch(source){
+                case PointSource.Eyes:eyePicks++;break;
+                case PointSource.LeftRay:leftPicks++;break;
+                case PointSource.RightRay:rightPicks++;break;
+                case PointSource.HeadForward:headPicks++;break;
+            }
+            if(Application.isPlaying)
+                UnityEditor.SessionState.SetString(SummaryKey,
+                    $"眼动 {eyePicks}   左手 {leftPicks}   右手 {rightPicks}   头向 {headPicks}");
             viewer.ConfirmPoint(result);
             Debug.Log($"{(Application.isPlaying?"LIVE_POINT":"TEST_POINT")} source={source} confirmed={++records}");
         }

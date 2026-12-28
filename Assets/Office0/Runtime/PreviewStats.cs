@@ -107,6 +107,11 @@ namespace RoomXR
             if(!viewer.preferEyeGaze)return false;
             var hmd=InputDevices.GetDeviceAtXRNode(XRNode.Head);
             if(!hmd.TryGetFeatureValue(CommonUsages.isTracked,out bool tracked)||!tracked)return false;
+            if(viewer.requireTrackedEyes){
+                if(!viewer.usbEyes || !viewer.usbEyes.TryGetEyeDirection(out var usb) || !ValidDirection(usb))return false;
+                ray=usb;
+                return true;
+            }
             if(viewer.eyeSource && viewer.eyeSource.isActiveAndEnabled && viewer.eyeSource is IPreviewEyeSource eyeSource){
                 try{
                     if(eyeSource.TryGetEyeDirection(out var sample) && ValidDirection(sample)){
@@ -188,6 +193,13 @@ namespace RoomXR
             if(!viewer || !viewer.cloud || viewer.mobilePass)return;
             var loader=XRGeneralSettings.Instance?.Manager?.activeLoader;
             if(!loader || loader.GetType().FullName!="Unity.XR.PICO.LivePreview.PXR_PTLoader")return;
+            if(UsbGazeCheck.Requested){
+                viewer.enabled=false;
+                var nav=FindFirstObjectByType<RoomNavigation>();
+                if(nav)nav.enabled=false;
+                camera.gameObject.AddComponent<UsbGazeCheck>();
+                return;
+            }
             camera.gameObject.AddComponent<PreviewStats>();
         }
         void Start(){
@@ -208,6 +220,10 @@ namespace RoomXR
             viewer.drawInSceneView=false;
             source=viewer.cloud;
             reduced=Prepare(viewer);
+            viewer.requireTrackedEyes=UsbGazeSource.Enabled;
+            if(viewer.requireTrackedEyes && viewer.preferEyeGaze && !viewer.eyeSource)
+                viewer.usbEyes=gameObject.AddComponent<UsbGazeSource>();
+            Debug.Log($"LIVE_INPUT usbEyes={viewer.requireTrackedEyes} pointReceiver={(bool)viewer.pointReceiver}");
             pointing=gameObject.AddComponent<PreviewPointing>();
             pointing.Initialize(viewer,head);
             // Only the optional diagnostic workspace supplies session overrides.
@@ -234,6 +250,8 @@ namespace RoomXR
             QualitySettings.vSyncCount=oldSync;QualitySettings.antiAliasing=oldAA;
             Application.runInBackground=oldBackground;
             if(viewer){
+                if(viewer.usbEyes){viewer.usbEyes.enabled=false;Destroy(viewer.usbEyes);viewer.usbEyes=null;}
+                viewer.requireTrackedEyes=false;
                 viewer.previewPass=false;viewer.fastPreview=false;viewer.lodActive=false;
                 viewer.drawInSceneView=oldSceneView;
             }
@@ -257,6 +275,7 @@ namespace RoomXR
             int passes=0;float hz=0;
             foreach(var d in displays)if(d.running){passes=d.GetRenderPassCount();d.TryGetDisplayRefreshRate(out hz);break;}
             var h=InputDevices.GetDeviceAtXRNode(XRNode.Head);
+            if(viewer.usbEyes)Debug.Log("LIVE_USB "+viewer.usbEyes.Summary);
             if(viewer.lodActive)Debug.Log($"LIVE_LOD focus={(viewer.usesEyeGaze?"eyes":"head")} eyeDevices={trackers.Count} core={viewer.FocusCount} visible={viewer.VisibleCount} load={viewer.lodPressure:F3} updates={viewer.LodUpdates}");
             h.TryGetFeatureValue(CommonUsages.isTracked,out bool tracked);
             float ipd=head.stereoEnabled?Vector3.Distance(head.GetStereoViewMatrix(Camera.StereoscopicEye.Left).inverse.GetColumn(3),head.GetStereoViewMatrix(Camera.StereoscopicEye.Right).inverse.GetColumn(3)):0;

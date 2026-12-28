@@ -4,7 +4,16 @@
 
 只用键鼠时，可在 Edit → Project Settings → XR Plug-in Management → PC 选项卡关闭 Initialize XR on Startup。恢复串流时重新勾选。桌面模式在 Game 视图内拖动鼠标转头，WASD 移动，Q / E 升降，Shift 加速，滚轮前后移动，F 完整取景，R 复位，H 隐藏提示。
 
-## PICO 串流选点
+## PICO 4 Pro 眼动和手柄
+
+**日常使用直接按 ▶，无需运行脚本或九点测试。** 已在本机 [Map](Assets/Scenes/Map.unity) 实测电脑渲染、USB 真眼动和手柄按键同时工作。[连接示意图、实测数据与开发接口](Docs/PicoUsbGaze.md)
+
+1. 头显打开系统眼动。在 PicoFacialBridge 里选「仅 USB（ADB）」，打开独立原生视线，关闭虚拟形象的眼动和面部输出。点击「开始」，保留后台服务。第一次按头显提示授权。设置会影响眼动数据的传输范围，请使用自己的可信电脑。
+2. 连接 USB 数据线，打开 PICO Developer Center，确认已连接，唤醒手柄。Unity 打开 Map，选中 **Gaussian Scene**，在 Inspector 顶部选择 **USB · 眼动 + 手柄**。模式按当前电脑用户和项目路径保存，换机后要重新选择。
+3. 点击 Unity 顶部 **▶**。看向柜子或地面，青圈出现中心点后按右手 **B** 或左手 **Y**。也可以对准目标扣相应手柄的食指扳机。绿色外圈表示选中。停止时点 **■**，不用时再到头显里停止桥接服务。
+4. 想用原有方式时，退出播放，选 **原版 · 头向 + 手柄**，再按 ▶。此模式不会订阅 USB 眼动。
+
+### 串流选点
 
 在 [Map3450k](Assets/Scenes/Map3450k.unity) 中可直接查看已标定的 345 万点模型。打开自己的场景也可使用同一功能。连接 PDC，唤醒头显和手柄，点 Unity 的 ▶。确认 **Gaussian Scene → Gaussian Viewer → Point Interaction** 开启。PICO Live Preview 开始后自动挂载选点组件，两个手柄和标记均由原 XR 相机渲染。关闭 Preview Mirror 只关电脑镜像。
 
@@ -18,9 +27,9 @@
 | 左、右摇杆 | 原有移动、转向、升降。微调期间仅占用同侧摇杆 |
 | 无手柄时，在 Unity Game 窗口按空格 | 确认圆圈位置。退格键清除 |
 
-青色圈跟随有效眼动，琥珀色圈跟随头部前向。空心表示没有可靠落点，点选不会触发回调。带中心点时可以选取，确认后出现绿色双圈。标记保留到下次选择、清除或切换模型。左右手柄按跟踪状态独立显示。此功能不处理手势，也不修改 Android APK。
+青色圈跟随有效眼动，琥珀色圈跟随头部前向。空心表示没有可靠落点，点选不会触发回调。带中心点时可以选取。选中后外圈为绿色，内圈青色为眼动、蓝色为左手、粉色为右手、琥珀色为头向。标记保留到下次选择、清除或切换模型。同帧按键时先处理清除，其次是扳机，最后是 B / Y。左右手柄按跟踪状态独立显示。此功能不处理手势，也不修改 Android APK。
 
-保留 **Prefer Eye Gaze** 开启以优先使用眼动。需要严格限制在真实眼动时，关闭 **Allow Head Pointer**。当前 PC 串流插件可能只回传头姿。头显支持眼动并不保证 PC 能拿到注视数据。程序先读取可选的 `IPreviewEyeSource`，再检查 PICO 的 CombinedEyeGazeVector 和 Unity XR Eyes fixation。头向和双目相机旋转不会标为眼动。眼动源需要单独完成设备授权与校准，过期或无效时应返回 false。当前未更换 XR Loader，也未启动后台眼动服务。
+USB 模式保留 **Prefer Eye Gaze**、**Point Interaction** 开启，并清空 **Eye Source**。眼动过期或无效时，隐藏注视圈，暂停 B / Y 和空格确认。动态 LOD 暂时以视野中心保清晰度，扳机依然可用。**Allow Head Pointer** 仅对原版模式生效。原版保留自定义 `IPreviewEyeSource`、PICO 合成视线、Unity XR Eyes 与可选头向回退路径。
 
 **落点坐标**由高斯中心估算，使用透明度加权、沿射线分层并取前方有足够支撑的局部峰值。动态 LOD 使用完整源数据建立索引，固定抽样模式使用当前抽样模型。模型变换、Flip Y、XR Origin 移动和 Camera Offset 都计入换算。默认最大射程 15 个 Unity 单位，基础搜索半径 0.012，可用 Pointer Reach、Pick Radius 和 Pointer Euler 调整。透明物、薄边、空洞、漂浮点、未标定尺度与场景外视角会有误差。用于机器人前还需标定机器人地图坐标系，单独处理可达性和避障。
 
@@ -45,7 +54,7 @@ public sealed class LocalPointReceiver : MonoBehaviour, IScenePointSink
 
 依据包括本机官方 Skills 仓库的 3.4.0 分支、[手柄与头显映射](https://developer.picoxr.com/document/unity/input-mapping/)、[实时预览](https://developer.picoxr.com/document/unity/preview-app-scenes/)、[眼动追踪](https://developer.picoxr.com/document/unity/eye-tracking/) 和 [Unity Eyes 数据](https://docs.unity3d.com/6000.0/Documentation/ScriptReference/XR.Eyes.TryGetFixationPoint.html)。
 
-### 本机选点验证记录（2026-12-28）
+### 原版头向和手柄的基线记录（2026-12-28 下午）
 
 Unity 6000.3.24f1、PICO Integration SDK 3.4.0、Live Preview 1.0.5、RTX 4060 Laptop GPU、DX11、PICO 4 Pro USB 串流。采用已有 PICO XR 跟踪空间和 PC 的 PXR_PTLoader。未切换到 OpenXR 或 Spatial。两次限时验证均用本机已保存的 Map 场景，345 万个高斯、Preview Opacity 0.05、8° 半角、90 Hz、左眼镜像、动态和自适应 LOD 开启。测试时动态壁纸已停止，用户本机的场景变换与 Git 中的预设不同。场景文件、原始日志和图片不随这次交互提交更改。
 
@@ -81,7 +90,7 @@ Unity 6000.3.24f1、PICO Integration SDK 3.4.0、Live Preview 1.0.5、RTX 4060 L
 ## PICO 4 Pro 电脑独显串流
 
 1. 用 USB 数据线连接已开启开发者模式的头显，退出两端的 PICO Connect，打开 PICO Developer Center（PDC）。唤醒头显，按实际活动空间完成安全边界确认，确认 PDC 的设备和串流服务就绪。
-2. 在源工程的 Project 面板双击 **Assets → Scenes → Map**。标题栏显示 **Android** 和 **DX11** 是正常的。编辑器通过 PC 端的 PICO Live Preview 串流，Android 打包仍使用 PICO XR 和 Vulkan。串流时不用启动 APK、切换构建平台、打开副本或运行外部脚本。
+2. 在源工程的 Project 面板双击 **Assets → Scenes → Map**。标题栏显示 **Android** 和 **DX11** 是正常的。编辑器通过 PC 端的 PICO Live Preview 串流，Android 打包仍使用 PICO XR 和 Vulkan。USB 眼动模式需先启动头显桥接服务。两种模式都无需单独运行场景 APK、切换构建平台、打开副本或运行外部脚本。
 3. 点击 Unity 工具栏的 **▶**。等待模型加载，确认 PDC 进入 Streaming。Game 窗口默认显示左眼。移动控制为左摇杆平移，右摇杆转向和升降，右手 A 键复位。Windows 不使用 Android 的手势移动逻辑。
 4. 点击 **■** 结束串流。休眠或安全边界界面打断视频时，先停止 Play，完成头显提示并确认 PDC 就绪，再点 ▶。Unity 的帧率和镜像只能说明电脑正在渲染。
 
@@ -93,13 +102,13 @@ Unity 6000.3.24f1、PICO Integration SDK 3.4.0、Live Preview 1.0.5、RTX 4060 L
 | Preview Hz | 90 | 本机头显接收端为 90 Hz。0 关闭额外节奏控制 |
 | Preview Mirror | 开 | Game 窗口显示左眼。关闭可减少电脑镜像开销，此时 Game 可能是黑色 |
 | Dynamic Lod | 开 | 按视角和投影尺寸选择高斯。关闭后恢复原固定采样 |
-| Prefer Eye Gaze | 开 | 有效 XR Eyes 注视点优先，否则采用头部前向。运行时在 Inspector 或 LIVE_LOD 日志查看当前来源 |
+| Prefer Eye Gaze | 开 | 让 LOD 跟随所选模式提供的有效视线。失效时 LOD 使用头部前向，USB 模式禁止头向替代眼动选点 |
 | Focus Degrees | 8 | 原画区域半角。越大越消耗渲染资源 |
 | Adaptive Lod | 开 | 转头或帧耗时增加时优先降低外围负载，稳定后逐步恢复 |
 
 动态模式保留完整源模型，双眼共享后台排序的选择结果。中心保留原始不透明度和二阶球谐，外围连续过渡并限制绘制半径。可见集随相机移动而变化。低于 50 万个高斯或 Preview Opacity 为 0 时直接用完整模型。超过 4194304 个高斯回退固定采样。Splat Budget 设为 0 可避免全局数量上限对中心区域额外抽样。外围可能出现色块，快速转向时可能有短暂排序误差。原 PLY 不变。
 
-本机 Live Preview 1.0.5 实测只收到头部姿态，日志为 focus=head、eyeDevices=0。注视点偏移使用离屏模拟验证。未验证真实眼球跟踪。动态模式使用完整源模型，保留原始半精度尺度，按需生成固定抽样序号。每 4096 个高斯复用一份 16 位四边形索引。以 345 万高斯为例，动态路径的索引缓冲从 82,800,000 字节减至 49,152 字节，LOD 辅助数组从 27,600,000 字节减至 6,900,000 字节。上述数字为指定缓冲大小，不代表 Unity 进程的全部内存或显存。
+本机 Live Preview 1.0.5 单独使用时未收到眼球数据。USB 眼动走独立输入通道，确认工作时看 `LIVE_USB state=Live` 和 `LIVE_LOD focus=eyes`。此时 `eyeDevices=0` 也正常，该字段仅计 Unity XR 设备。动态模式使用完整源模型，保留原始半精度尺度，按需生成固定抽样序号。每 4096 个高斯复用一份 16 位四边形索引。以 345 万高斯为例，动态路径的索引缓冲从 82,800,000 字节减至 49,152 字节，LOD 辅助数组从 27,600,000 字节减至 6,900,000 字节。上述数字为指定缓冲大小，不代表 Unity 进程的全部内存或显存。
 
 自适应控制在播放开始时预热两秒，之后约每 250 ms 评估一次更新耗时和渲染回调间隔。3 秒一次的日志计时不再重复触发预热。转头时预留余量，连续稳定后再逐步恢复外围细节。相机保持实时跟踪。首次计算同步编译 LOD 作业，可能增加启动等待。
 

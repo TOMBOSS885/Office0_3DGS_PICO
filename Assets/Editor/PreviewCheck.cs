@@ -24,7 +24,7 @@ static class PreviewCheck
     static bool CanStart()=>!EditorApplication.isPlayingOrWillChangePlaymode && !EditorApplication.isCompiling;
 
     [MenuItem(StartMenu)]
-    static void Start(){
+    internal static void Start(){
         if(!CanStart() || !PreviewMemory.Check("短时验证",1L<<30))return;
         SessionState.SetBool(Key,true);
         EditorApplication.EnterPlaymode();

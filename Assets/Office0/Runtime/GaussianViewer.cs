@@ -73,6 +73,8 @@ namespace RoomXR
         public Vector3 pointerEuler;
         [Tooltip("可选。实现 IPreviewEyeSource 的组件，返回相机局部坐标系下的真实眼动方向。")]
         public MonoBehaviour eyeSource;
+        [NonSerialized] public UsbGazeSource usbEyes;
+        [NonSerialized] public bool requireTrackedEyes;
         [Tooltip("可选。实现 IScenePointSink 的组件，仅在用户确认选点时回调。默认不联网。")]
         public MonoBehaviour pointReceiver;
         public event Action<ScenePoint> PointSelected;

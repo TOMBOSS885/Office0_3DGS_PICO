@@ -18,6 +18,9 @@ public class GaussianInspector : Editor
 {
     public override void OnInspectorGUI(){
         var v=(GaussianViewer)target;
+#if UNITY_EDITOR_WIN
+        if(!Application.isBatchMode)UsbGazeMenu.Draw(v);
+#endif
         EditorGUILayout.HelpBox("选择一个 3DGS PLY，或将 Project 中的 PLY 拖入 Cloud。可在 Play 模式下预览。",MessageType.Info);
         if(GUILayout.Button("选择 PLY 文件…",GUILayout.Height(32)))RoomSetup.ChooseFile();
         using(new EditorGUILayout.HorizontalScope()){
@@ -55,15 +58,10 @@ public class GaussianInspector : Editor
                     EditorGUILayout.HelpBox("Eye Source 需要实现 IPreviewEyeSource。",MessageType.Warning);
                 if(v.pointReceiver && !(v.pointReceiver is IScenePointSink))
                     EditorGUILayout.HelpBox("Point Receiver 需要实现 IScenePointSink。",MessageType.Warning);
-                EditorGUILayout.HelpBox("扳机选射线落点，B / Y 选圆圈，侧握加同侧摇杆微调，X 清除，A 复位。青圈为眼动，琥珀圈为头向。无手柄时可在 Game 中按空格选点。",MessageType.Info);
+                EditorGUILayout.HelpBox("侧握加同侧摇杆可微调射线。无手柄时可在 Game 中按空格选点。",MessageType.Info);
                 if(v.previewPass){
-                    string source=v.usesEyeGaze?"眼动":v.allowHeadPointer?"头部朝向":"等待眼动";
+                    string source=v.usesEyeGaze?"眼动":v.allowHeadPointer&&!v.requireTrackedEyes?"头部朝向":"等待眼动";
                     EditorGUILayout.LabelField("当前指向",source);
-                    if(v.LastPoint is ScenePoint point){
-                        EditorGUILayout.LabelField("已选位置",point.Source.ToString());
-                        EditorGUILayout.Vector3Field("Unity 世界坐标",point.WorldPosition);
-                        EditorGUILayout.Vector3Field("原始 PLY 坐标",point.ModelPosition);
-                    }
                 }
             }
         }

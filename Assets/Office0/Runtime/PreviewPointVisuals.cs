@@ -12,7 +12,6 @@ namespace RoomXR
     {
         internal static readonly Color Eye=new Color(.12f,1f,.88f);
         internal static readonly Color Head=new Color(1f,.67f,.12f);
-        internal static readonly Color Selected=new Color(.42f,1f,.26f);
         internal static readonly Color Left=new Color(.38f,.76f,1f);
         internal static readonly Color Right=new Color(1f,.51f,.83f);
         readonly Material ink;
@@ -120,9 +119,13 @@ namespace RoomXR
             if(!hit)color.a=.72f;
             Place(cursor,position,color,.030f,hit);
         }
-        public void Selection(bool enabled,Vector3 position,float pulse){
-            if(!enabled){marker.enabled=false;return;}
-            Place(marker,position,Selected,.042f+.018f*pulse,true,true);
+        public void Selection(PointSource? source,Vector3 position,float pulse){
+            if(!source.HasValue){marker.enabled=false;return;}
+            Color color=source.Value switch {
+                PointSource.LeftRay=>Left,PointSource.RightRay=>Right,
+                PointSource.Eyes=>Eye,_=>Head
+            };
+            Place(marker,position,color,.048f+.018f*pulse,true,true);
         }
         static void Remove(Object obj){
             if(!obj)return;

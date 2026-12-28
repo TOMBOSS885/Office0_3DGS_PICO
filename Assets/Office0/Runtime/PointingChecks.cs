@@ -59,6 +59,7 @@ namespace RoomXR
             Check(v && v.cloud && nav && nav.head && nav.spawn && !v.mobilePass && !v.previewPass,"room");
             Check(v.LastPoint==null,"exit Play before simulation");
             bool draw=v.drawInSceneView,allow=v.allowHeadPointer,eyes=v.usesEyeGaze;
+            bool usb=v.requireTrackedEyes;
             var direction=v.focusRay;
             var original=v.cloud;
             float pressure=v.lodPressure;
@@ -71,6 +72,7 @@ namespace RoomXR
             int calls=0;
             void Count(ScenePoint point)=>calls++;
             try{
+                v.requireTrackedEyes=false;
                 v.drawInSceneView=false;v.allowHeadPointer=true;v.usesEyeGaze=false;v.focusRay=Vector3.forward;
                 v.previewPass=true;v.lodActive=v.dynamicLod && v.previewOpacity>0 && v.cloud.Count>=500000 && v.cloud.Count<=PreviewLod.MaxCount;
                 v.Load(original,false);
@@ -141,6 +143,25 @@ namespace RoomXR
                 r.look=true;Frame();Check(calls==4,"eye only");
                 v.allowHeadPointer=true;v.focusRay=Vector3.forward;l=r=default;Frame();Frame(true);
                 Check(calls==5 && v.LastPoint?.Source==PointSource.HeadForward,"no hands");
+                v.requireTrackedEyes=true;
+                l=Hand(-1);r=Hand(1);Frame();Frame();
+                r.look=true;Frame();Frame();
+                Check(calls==5,"USB lost, head fallback blocked");
+                r.look=false;l.trigger=true;Frame();
+                Check(calls==6 && v.LastPoint?.Source==PointSource.LeftRay,"left ray without USB");
+                l.trigger=false;l.look=true;v.usesEyeGaze=true;Frame();Frame();
+                Check(calls==6,"held on eye reacquisition");
+                l.look=false;Frame();r.look=true;r.trigger=true;Frame();Frame();
+                Check(calls==7 && v.LastPoint?.Source==PointSource.RightRay,"right trigger and B, exactly one ray");
+                r.look=false;r.trigger=false;Frame();
+                r.pose.position=t.position+Vector3.up*10000;
+                r.look=true;r.trigger=true;Frame();Frame();
+                Check(calls==7,"trigger miss cannot submit gaze");
+                r=Hand(1);Frame();l.look=true;Frame();Frame();
+                Check(calls==8 && v.LastPoint?.Source==PointSource.Eyes,"USB gaze with controllers");
+                l.look=false;l.trigger=true;Frame();Frame();
+                Check(calls==9 && v.LastPoint?.Source==PointSource.LeftRay,"left trigger overrides live gaze");
+                Debug.Log("POINT_CHECK usb=PASS noFallback=true reconnect=true simultaneous=true miss=true");
                 v.Load(original,false);Check(v.LastPoint==null,"reload");
                 Debug.Log($"POINT_CHECK PASS simulated=true events={calls} dir={dir}");
             }finally{
@@ -149,7 +170,7 @@ namespace RoomXR
                 if(tmp.TryGetComponent<PreviewPointing>(out var pointer))pointer.Cleanup();
                 Object.DestroyImmediate(tmp);rt.Release();Object.DestroyImmediate(rt);Object.DestroyImmediate(tex);
                 v.previewPass=v.lodActive=false;v.usesEyeGaze=eyes;v.focusRay=direction;v.lodPressure=pressure;
-                v.drawInSceneView=draw;v.allowHeadPointer=allow;v.Load(original,false);
+                v.drawInSceneView=draw;v.allowHeadPointer=allow;v.requireTrackedEyes=usb;v.Load(original,false);
                 SceneView.RepaintAll();
             }
         }

@@ -51,7 +51,10 @@ Shader "Office0/Point Indicator"
                 float aa=min(.5,max(.05,fwidth(dist)*.6));
                 float inside=1.-smoothstep(.59-aa,.59+aa,dist);
                 float alpha=1.-smoothstep(1.-aa,1.+aa,dist);
-                return half4(lerp(float3(.018,.035,.055),_Tint.rgb,inside),_Tint.a*alpha);
+                // Selected points keep a green outer ring. The inner ring
+                // retains the color of the input that actually confirmed.
+                float3 color=(_Shape>1.5 && r>.54)?float3(.42,1.,.26):_Tint.rgb;
+                return half4(lerp(float3(.018,.035,.055),color,inside),_Tint.a*alpha);
             }
             ENDCG
         }
