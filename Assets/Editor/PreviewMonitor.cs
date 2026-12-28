@@ -266,7 +266,7 @@ internal static class PreviewMonitor
         }
         if(!line.StartsWith("LIVE_",StringComparison.Ordinal) || line.Length>480)return;
         if(line.StartsWith("LIVE_MAPVR ")){
-            Write(line.Contains("error=")||line.Contains("safety=")?"WAIT":"INFO","[实时建图] "+line.Substring(11));
+            Write(line.Contains("error=")||line.Contains("safety=")||line.Contains("waitingForDraw=")||line.Contains("checkEnd=False")?"WAIT":"INFO","[实时建图] "+line.Substring(11));
         }else if(line.StartsWith("LIVE_MEMORY ")){
             Write("INFO",$"[内存] 请求回收空闲导入进程   提交余量 {Value(line,"before")} → {Value(line,"after")} MiB   已恢复配置 {Value(line,"workersRestored")}");
         }else if(line.StartsWith("LIVE_XR ")){

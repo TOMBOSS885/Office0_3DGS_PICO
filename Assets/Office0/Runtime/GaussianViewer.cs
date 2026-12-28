@@ -345,7 +345,7 @@ namespace RoomXR
             if(!cloud){if(bound)Release();return;}
 #if UNITY_EDITOR_WIN
             if(UnityEditor.EditorApplication.timeSinceStartup<retryBindAt || !PreviewMemory.CanRender(this))return;
-            if(IsLive && (scene || !mat || bound!=cloud || mat.shader!=shader))return;
+            if(IsLive && (scene || cam!=liveCamera || !mat || bound!=cloud || mat.shader!=shader))return;
 #endif
             if(bound!=cloud|| (mat&&mat.shader!=shader))Bind();
             if(!mat)return;
@@ -420,9 +420,6 @@ namespace RoomXR
             }
             if(!scene)VisibleCount=view.count;
             if(view.count==0)return;
-#if UNITY_EDITOR_WIN
-            if(IsLive && !scene)LiveDrawnFrame=LiveFrame;
-#endif
             var props=view.props;
 #if UNITY_EDITOR_WIN
             if(IsLive){
@@ -445,6 +442,10 @@ namespace RoomXR
 #endif
             if(quadIndices!=null)Graphics.RenderPrimitivesIndexed(rp,MeshTopology.Triangles,quadIndices,view.count*6,0,1);
             else Graphics.RenderPrimitives(rp,MeshTopology.Triangles,view.count*6,1);
+#if UNITY_EDITOR_WIN
+            // Only acknowledge the intended camera, after the draw call returned.
+            if(IsLive && cam==liveCamera)liveFlow.Submit(Time.frameCount,LiveFrame,view.count);
+#endif
         }
         void OnDrawGizmosSelected(){if(cloud){Gizmos.color=new Color(.2f,.9f,.8f,.55f);Gizmos.DrawWireCube(SceneBounds.center,SceneBounds.size);}}
     }

@@ -204,6 +204,61 @@ static class LiveMapPacketChecks
         Console.WriteLine("PASS oversized input, 16384-point growth, shrink, length and capacity checks, isolated recovery");
     }
 
+    sealed class Pieces : MemoryStream
+    {
+        public Pieces(byte[] bytes) : base(bytes, false) {}
+        public override int Read(byte[] data,int offset,int count) => base.Read(data,offset,Math.Min(997,count));
+    }
+
+    static void Wire(byte[] bytes,int count)
+    {
+        var old=LiveMapPacket.Decode(bytes,count);
+        var slab=new byte[LiveMapPacket.TransferBytes];
+        using var stream=new Pieces(bytes);
+        var packet=LiveMapPacket.Receive(stream,bytes.Length,count,slab,null);
+        Check(packet.Count==0 && stream.Position==bytes.Length,"partially published or unread tail");
+        packet.Normalize(count);
+        Check(packet.Count==old.Count && old.Packed.AsSpan().SequenceEqual(packet.Packed.AsSpan(0,count*72)) &&
+              old.Centers.AsSpan().SequenceEqual(packet.Centers.AsSpan(0,count*4)) &&
+              old.Min.AsSpan().SequenceEqual(packet.Min) && old.Max.AsSpan().SequenceEqual(packet.Max),
+              "wire differs from contiguous packet");
+        Check(LiveMapPacket.Allocation(count,packet)==0,"reallocated warm packet");
+        using var cut=new MemoryStream(bytes,0,bytes.Length-1,false);
+        Reject<EndOfStreamException>(()=>LiveMapPacket.Receive(cut,bytes.Length,count,slab,packet),"missing last padding byte");
+        Check(packet.Count==0,"partial packet published");
+    }
+
+    static void WireChecks()
+    {
+        foreach(int n in new[]{1,255,256,257,1023,1024,1025,4095,4096,4097,16385})
+            Wire(Sample(n),n);
+        Console.WriteLine("PASS 997-byte short reads, both padding tails, old/new bytes, interrupted transfer");
+        const int nPoints=65536, repeats=18;
+        var bytes=Sample(nPoints);
+        var slab=new byte[LiveMapPacket.TransferBytes];
+        var oldBuffer=new byte[((bytes.Length+2097151)/2097152)*2097152];
+        using var wire=new MemoryStream(bytes,false);
+        var p=LiveMapPacket.DecodeBuffered(bytes,bytes.Length,nPoints,null);
+        var old=new double[repeats];var current=new double[repeats];
+        void Run(bool direct,int i){
+            wire.Position=0;
+            long start=Stopwatch.GetTimestamp();
+            if(direct)LiveMapPacket.Receive(wire,bytes.Length,nPoints,slab,p).Normalize(nPoints);
+            else{
+                LiveMapPacket.ReadAll(wire,oldBuffer,bytes.Length);
+                LiveMapPacket.DecodeBuffered(oldBuffer,bytes.Length,nPoints,p);
+            }
+            (direct?current:old)[i]=(Stopwatch.GetTimestamp()-start)*1000.0/Stopwatch.Frequency;
+        }
+        Run(false,0);Run(true,0);
+        long baseline=GC.GetAllocatedBytesForCurrentThread();
+        for(int i=0;i<repeats;i++){Run((i&1)==0,i);Run((i&1)!=0,i);}
+        long allocated=GC.GetAllocatedBytesForCurrentThread()-baseline;
+        Array.Sort(old);Array.Sort(current);
+        Check(allocated==0,"warmed transfer allocated");
+        Console.WriteLine($"PASS MemoryStream points={nPoints} repeats={repeats} p50_ms={old[8]:F3}->{current[8]:F3} staging_bytes={oldBuffer.Length}->{slab.Length} allocated_bytes={allocated}");
+    }
+
     static void Benchmark()
     {
         const int n = 65536, repeats = 20;
@@ -453,6 +508,7 @@ static class LiveMapPacketChecks
         var watch = Stopwatch.StartNew();
         var map = LiveMapPacket.Decode(bytes, count);
         watch.Stop();
+        Wire(bytes,count);
         Console.WriteLine($"PASS raw packet points={count} bytes={length} decode_ms={watch.Elapsed.TotalMilliseconds:F3}");
         if (ply == null) return;
         using var reference = File.OpenRead(ply);
@@ -469,6 +525,7 @@ static class LiveMapPacketChecks
             Errors();
             Buffering();
             CheckPair();
+            WireChecks();
             Benchmark();
             if (args.Length != 0)
             {

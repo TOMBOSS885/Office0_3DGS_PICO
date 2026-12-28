@@ -55,7 +55,7 @@ namespace RoomXR
                 outer=math.clamp(.052f+options.z*.48f+pressure*.28f,.06f,.39f)
             }.Schedule(blocks,1);
             var prefix=new Prefix{hist=hist,focus=focus,counts=counts}.Schedule(classify);
-            var scatter=new Scatter{keys=keys,hist=hist,result=result,span=span}.Schedule(blocks,1,prefix);
+            var scatter=new Scatter{keys=keys,hist=hist,result=result,span=span,count=xyz.Length}.Schedule(blocks,1,prefix);
             if(budget<=0)return scatter;
             return new Limit{result=result,counts=counts,budget=budget}.Schedule(scatter);
         }
@@ -74,7 +74,7 @@ namespace RoomXR
             public float2 axis,depth;
             public float cutoff,inner,invBand,pixels,outer,worldScale;
             public void Execute(int block){
-                int first=block*span,end=math.min(first+span,xyz.Length),baseBin=block*BinCount;
+                int first=block*span,end=PreviewPolicy.LiveBlockEnd(first,span,xyz.Length),baseBin=block*BinCount;
                 for(int j=0;j<BinCount;j++)hist[baseBin+j]=0;
                 int core=0;
                 for(int i=first;i<end;i++){
@@ -133,9 +133,11 @@ namespace RoomXR
             [ReadOnly] public NativeArray<int> keys;
             [NativeDisableParallelForRestriction] public NativeArray<int> hist;
             [NativeDisableParallelForRestriction] public NativeArray<uint> result;
-            public int span;
+            public int span,count;
             public void Execute(int block){
-                int first=block*span,end=math.min(first+span,keys.Length);
+                // Live buffers grow geometrically. Capacity beyond this snapshot
+                // has no classified keys and must not enter the prefix sums.
+                int first=block*span,end=PreviewPolicy.LiveBlockEnd(first,span,count);
                 for(int i=first;i<end;i++){
                     int key=keys[i];
                     if(key<0)continue;

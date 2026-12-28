@@ -14,10 +14,12 @@ namespace RoomXR
         public bool IsLive {get; private set;}
         public string LiveId {get; private set;}="";
         public int LiveFrame {get; private set;}
-        public int LiveDrawnFrame {get; private set;}
+        public int LiveDrawnFrame=>liveFlow?.Drawn??0;
+        Camera liveCamera;
+        LiveMapFlow liveFlow;
         Matrix4x4 liveTransform;
-        GaussianCloud original,description;
-        bool oldAutoFrame,oldAutoImport;
+        GaussianCloud description;
+        StaticMapState<GaussianCloud> staticView;
         const int UploadPoints=24576,Words2=18;
         sealed class Back : IDisposable
         {
@@ -64,32 +66,31 @@ namespace RoomXR
             if(!IsLive || LiveFrame!=0)throw new InvalidOperationException("会话对齐只允许在首帧执行一次");
             liveTransform=value;
         }
-        internal void BeginLive(Matrix4x4 alignment){
+        internal void BeginLive(Matrix4x4 alignment,Camera target,LiveMapFlow flow){
             if(IsLive || !shader || !shader.isSupported)throw new InvalidOperationException("缺少双目高斯着色器");
             Release();
-            original=cloud;oldAutoFrame=autoFrameNewFiles;oldAutoImport=autoLoadSingleImport;
-            autoFrameNewFiles=autoLoadSingleImport=false;
+            var slab=new uint[UploadPoints*Words2];
             description=ScriptableObject.CreateInstance<GaussianCloud>();
             description.name="Office0 · GPS-SLAM";
             description.hideFlags=HideFlags.DontSave;
-            cloud=null;
+            staticView.Enter(ref cloud,ref autoFrameNewFiles,ref autoLoadSingleImport,ref drawInSceneView);
             IsLive=true;liveTransform=alignment;previewPass=true;
             fastPreview=lodActive=usesEyeGaze=false;focusRay=Vector3.forward;lodPressure=.35f;
-            LiveId="";LiveFrame=LiveDrawnFrame=0;
-            back=new Back();upload=new uint[UploadPoints*Words2];
+            liveCamera=target;liveFlow=flow;
+            LiveId="";LiveFrame=0;
+            back=new Back();upload=slab;
             Status="Office0 / waiting for first map";
         }
         internal void EndLive(){
             if(!IsLive)return;
             Release();
             IsLive=false;
-            autoFrameNewFiles=oldAutoFrame;autoLoadSingleImport=oldAutoImport;
-            cloud=original;original=null;
+            staticView.Restore(ref cloud,ref autoFrameNewFiles,ref autoLoadSingleImport,ref drawInSceneView);
             if(description)DisposeOwned(description);
-            description=null;LiveFrame=LiveDrawnFrame=0;LiveId="";
+            description=null;LiveFrame=0;LiveId="";liveCamera=null;liveFlow=null;
             lodActive=false;fastPreview=false;previewPass=false;
         }
-        void ReleaseLiveBuffers(){
+        internal void ReleaseLiveBuffers(){
             back?.Dispose();back=null;upload=null;
         }
         internal void StageLive(LiveMapPipe.Frame f){
@@ -164,6 +165,7 @@ namespace RoomXR
                     lodActive=nextLod;
                 }
             }
+            liveFlow.Apply(frame.report.id,frame.report.mapped);
             LiveFrame=frame.report.mapped;LiveId=frame.report.id;
             Status=$"Office0 / {LiveFrame} / {data.Count:N0} splats";
             return true;

@@ -89,6 +89,18 @@ static class PreviewPolicyChecks
         Check(!PreviewPolicy.Enough(5*gb,5*gb,2*gb),"reserve plus upload");
         Check(PreviewPolicy.Enough(6*gb,4*gb,2*gb),"valid headroom");
         Console.WriteLine("PASS memory guards");
+        foreach(int count in new[]{500001,524287,524288,524289,750000,999999}){
+            int blocks=(count+131071)/131072,span=(count+blocks-1)/blocks;
+            int visited=0;
+            for(int i=0;i<blocks;i++){
+                int first=i*span;
+                int end=PreviewPolicy.LiveBlockEnd(first,span,count);
+                Check(first==visited && end<=count,"LOD padded tail");
+                visited=end;
+            }
+            Check(visited==count,"LOD truncated prefix");
+        }
+        Console.WriteLine("PASS growing/shrinking live LOD buffers use active count only");
         foreach(int n in new[]{0,1,4095,4096,4097,3450000,PreviewPolicy.MaxCount}){
             int blocks=PreviewPolicy.Instances(n);
             Check(blocks*4096>=n && (blocks-1)*4096<n,"last partial block");

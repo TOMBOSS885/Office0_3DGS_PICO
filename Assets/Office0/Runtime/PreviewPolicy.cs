@@ -14,6 +14,7 @@ namespace RoomXR
             return commit>=4*GiB+extra && ram>=2*GiB+extra;
         }
         public static int Instances(int n)=>(n+BlockSize-1)/BlockSize;
+        public static int LiveBlockEnd(int first,int span,int count)=>math.min(first+span,count);
         public static uint Pack(int id,int key)=>(uint)id|((uint)(key&1023)<<22);
 
         // Negative rejects a splat. Zero draws with the unmodified source alpha.

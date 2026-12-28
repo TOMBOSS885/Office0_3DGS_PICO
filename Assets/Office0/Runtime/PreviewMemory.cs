@@ -24,13 +24,16 @@ namespace RoomXR
         static double nextCheck;
         static bool low;
         static bool stopping;
-        public static bool Read(out ulong commit,out ulong ram){
-            commit=ram=0;
+        public static bool Read(out ulong commit,out ulong ram)=>Read(out commit,out ram,out _,out _);
+        public static bool Read(out ulong commit,out ulong ram,out ulong usedCommit,out ulong usedRam){
+            commit=ram=usedCommit=usedRam=0;
             if(!GetPerformanceInfo(out var info,InfoSize))return false;
             ulong limit=info.Limit.ToUInt64(),used=info.Committed.ToUInt64(),page=info.PageSize.ToUInt64();
             if(page==0||limit==0)return false;
             commit=(limit>used?limit-used:0)*page;
             ram=info.Available.ToUInt64()*page;
+            usedCommit=used*page;
+            usedRam=info.Physical.ToUInt64()*page-ram;
             return true;
         }
 

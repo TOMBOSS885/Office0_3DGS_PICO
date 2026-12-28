@@ -71,7 +71,7 @@ namespace RoomXR
         readonly float[] intervals=new float[2048];
         int samples,windows,defaultPace;
         int oldTarget,oldQueue,oldSync,oldAA;
-        bool oldBackground,oldSceneView,configured;
+        bool oldBackground,oldSceneView,configured,liveSession;
         readonly float[] drawn=new float[2048];
         int postCount,postLate,postFrame=-1,turnFrames;
         double lastPost;
@@ -220,6 +220,7 @@ namespace RoomXR
             oldTarget=Application.targetFrameRate;oldQueue=QualitySettings.maxQueuedFrames;
             oldSync=QualitySettings.vSyncCount;oldAA=QualitySettings.antiAliasing;
             oldBackground=Application.runInBackground;oldSceneView=viewer.drawInSceneView;
+            liveSession=viewer.IsLive;
             configured=true;
             Application.runInBackground=true;
             QualitySettings.vSyncCount=0;QualitySettings.antiAliasing=0;
@@ -259,7 +260,9 @@ namespace RoomXR
                 if(viewer.usbEyes){viewer.usbEyes.enabled=false;Destroy(viewer.usbEyes);viewer.usbEyes=null;}
                 viewer.requireTrackedEyes=false;
                 viewer.previewPass=false;viewer.fastPreview=false;viewer.lodActive=false;
-                viewer.drawInSceneView=oldSceneView;
+                // LiveMapping restores this before or after OnDestroy, depending
+                // on the Play transition. Never overwrite its saved static flag.
+                if(!liveSession)viewer.drawInSceneView=oldSceneView;
             }
             if(!reduced)return;
             if(viewer && viewer.stagedCloud==reduced)viewer.stagedCloud=source;

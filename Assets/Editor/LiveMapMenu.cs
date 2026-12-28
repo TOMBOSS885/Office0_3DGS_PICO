@@ -50,7 +50,7 @@ internal static class LiveMapMenu
                 if(!map)EditorGUILayout.HelpBox("正在准备 GPS-SLAM。",MessageType.Info);
                 else{
                     EditorGUILayout.HelpBox(map.Status,map.Failure!=null?MessageType.Error:MessageType.Info);
-                    EditorGUILayout.LabelField($"地图版本 {map.MapRevision}    已应用 {map.Applied} 次    {viewer.VisibleCount:N0} 个可见高斯");
+                    EditorGUILayout.LabelField($"地图帧 {map.MapRevision}    应用 {map.Applied} 次    绘制 {map.Drawn} 版    可见 {viewer.VisibleCount:N0}");
                     using(new EditorGUI.DisabledScope(!map.CanPause)){
                         if(GUILayout.Button(map.Paused?"继续输入  P":"暂停输入  P"))map.TogglePause();
                     }

@@ -45,10 +45,51 @@ namespace RoomXR
         public static LiveMapPacket DecodeBuffered(byte[] payload, int length, int count, LiveMapPacket scratch)
         {
             Validate(payload, length, count);
-            if (scratch == null || scratch.Centers.Length < count * 4 || scratch.Packed.Length < count * Stride)
-                scratch = new LiveMapPacket(((count + CapacityStep - 1) / CapacityStep) * CapacityStep);
+            scratch = Reserve(count, scratch);
             if (payload == scratch.Packed) throw new ArgumentException("LIVE_MAP input aliases output.", nameof(payload));
             return scratch.Read(payload, count);
+        }
+
+        static int Capacity(int count) => ((count + CapacityStep - 1) / CapacityStep) * CapacityStep;
+        internal static long Allocation(int count, LiveMapPacket scratch) =>
+            scratch != null && scratch.Centers.Length >= count * 4 ? 0 : Capacity(count) * (16L + Stride);
+
+        static LiveMapPacket Reserve(int count, LiveMapPacket scratch)
+        {
+            if (Allocation(count, scratch) > 0) return new LiveMapPacket(Capacity(count));
+            return scratch;
+        }
+
+        internal const int TransferBytes = 65536;
+        internal static void ReadAll(Stream stream, byte[] dest, int bytes)
+        {
+            for (int offset = 0; offset < bytes;)
+            {
+                int n = stream.Read(dest, offset, bytes - offset);
+                if (n <= 0) throw new EndOfStreamException("建图管道中断，未收到完整响应");
+                offset += n;
+            }
+        }
+
+        // The wire has independent 1024/256 alignment tails. Stream xyz through
+        // a small slab and read SH/covariance straight into the exclusive back packet.
+        // A partial read or a failed normalization never publishes Count.
+        internal static LiveMapPacket Receive(Stream stream, int bytes, int count, byte[] slab, LiveMapPacket scratch)
+        {
+            if (!BitConverter.IsLittleEndian) throw new PlatformNotSupportedException("Little endian CPU required.");
+            if (bytes != ByteCount(count) || slab.Length < TransferBytes)
+                throw new InvalidDataException("Incorrect LIVE_MAP payload or slab length.");
+            var packet = Reserve(count, scratch);
+            packet.validCount = 0;
+            int geo = GeoBytes(count), used = count * 16;
+            for (int offset = 0; offset < geo; offset += TransferBytes)
+            {
+                ReadAll(stream, slab, Math.Min(TransferBytes, geo - offset));
+                Buffer.BlockCopy(slab, 0, packet.Centers, offset, Math.Min(TransferBytes, used - offset));
+            }
+            ReadAll(stream, packet.Packed, count * Stride);
+            ReadAll(stream, slab, bytes - geo - count * Stride);
+            return packet;
         }
 
         static void Validate(byte[] payload, int length, int count)
@@ -66,6 +107,12 @@ namespace RoomXR
             // triples are already coefficient-major, unlike f_rest_* in the saved PLY.
             Buffer.BlockCopy(payload, 0, Centers, 0, count * 16);
             Buffer.BlockCopy(payload, GeoBytes(count), Packed, 0, count * Stride);
+            return Normalize(count);
+        }
+
+        internal LiveMapPacket Normalize(int count)
+        {
+            validCount = 0;
             var c = Centers;
             var h = MemoryMarshal.Cast<byte, ushort>(Packed.AsSpan(0, count * Stride));
             for (int k = 0; k < 3; k++) Min[k] = Max[k] = c[k];

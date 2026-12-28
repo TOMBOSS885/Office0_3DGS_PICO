@@ -16,7 +16,11 @@ namespace RoomXR
         static string Key=>"RoomXR.Map."+Application.dataPath+".";
         public static bool Enabled {
             get=>!Application.isBatchMode && EditorPrefs.GetBool(Key+"enabled",false);
-            set=>EditorPrefs.SetBool(Key+"enabled",value);
+            set{
+                if(EditorApplication.isPlayingOrWillChangePlaymode)return;
+                AutoCheck=false;
+                EditorPrefs.SetBool(Key+"enabled",value);
+            }
         }
         public static string Repository {
             get=>EditorPrefs.GetString(Key+"repo",Environment.GetEnvironmentVariable("GPS_SLAM_ROOT") ??
@@ -67,27 +71,46 @@ namespace RoomXR
         public string Status {get; private set;}="等待启动";
         public string Failure {get; private set;}
         public bool Done {get; private set;}
-        public bool Paused=>pipe!=null && pipe.PauseRequested;
+        public bool Paused=>flow!=null && flow.ManualPause;
         public int Total {get; private set;}
-        public int Applied {get; private set;}
+        public int Applied=>flow?.Applied??0;
+        public int Drawn=>flow?.DrawCount??0;
         public int Tracked=>pipe?.Latest?.step??0;
         public int Captured=>pipe?.Latest?.captured??0;
         public int MapRevision=>viewer?viewer.LiveFrame:0;
         public string Session=>pipe?.Latest?.id??"";
         public bool CanPause=>pipe!=null && pipe.Latest?.state=="running" && Captured<Total && Failure==null;
-        public void TogglePause(){if(CanPause)pipe.PauseRequested=!pipe.PauseRequested;}
+        public void TogglePause(){
+            if(!CanPause)return;
+            flow.ToggleManual();
+            SyncPause();
+        }
+        void SyncPause(){
+            if(pipe==null || Failure!=null || Captured>=Total)return;
+            bool resume=pipe.PauseRequested && !flow.Pause;
+            pipe.PauseRequested=flow.Pause;
+            if(resume)flow.Recover("input",LiveMapPipe.NowMs,pipe.Latest?.mapped??0);
+            Debug.Log($"LIVE_MAPVR requestPause={flow.Pause} manual={flow.ManualPause} editor={flow.EditorPause} tracked={Tracked}");
+        }
+        void PauseChanged(PauseState state){
+            if(shutdown)return;
+            flow.SetEditorPause(state==PauseState.Paused);
+            SyncPause();
+        }
         GaussianViewer viewer;
         Camera head;
         RoomNavigation nav;
         Transform originalSpawn,tempSpawn;
-        bool oldAnchor,oldLimits,wasScene,hadSource,originalCamera;
+        bool oldAnchor,oldLimits,hadSource,originalCamera;
         Color oldColor;
         CameraClearFlags oldClear;
         LiveMapPipe pipe;
         LiveMapPipe.Frame staging;
         TextMesh hud;
-        double nextReport,nextHud,nextMemory;
-        int lastDraw;
+        LiveMapFlow flow;
+        double nextReport,nextHud,nextMemory,uploadAt,appliedAt,packetAt,finalWaitAt;
+        ulong minCommit=ulong.MaxValue,minRam=ulong.MaxValue,peakCommit,peakRam;
+        bool aligned,lastPaused,loggedWaiting;
         bool shutdown;
         const string AutoKey="RoomXR.Office0.RunCheck";
         public static bool AutoCheck {
@@ -111,13 +134,16 @@ namespace RoomXR
             Active=this;viewer=v;head=camera;nav=FindFirstObjectByType<RoomNavigation>();
             verify=AutoCheck;AutoCheck=false;
             Total=Short?100:2000;
+            flow=new LiveMapFlow(Total,pico);
+            flow.SetEditorPause(EditorApplication.isPaused);
             deadline=EditorApplication.timeSinceStartup+100+Total*2.0/Math.Max(5,Rate);
             EditorApplication.update+=Watch;
+            EditorApplication.pauseStateChanged+=PauseChanged;
+            Camera.onPostRender+=AfterRender;
             AssemblyReloadEvents.beforeAssemblyReload+=Stop;
             EditorApplication.playModeStateChanged+=Play;
             try{
                 if(!nav || nav.head!=camera)throw new InvalidOperationException("请打开带 XR Origin 的 Map 场景");
-                wasScene=v.drawInSceneView;v.drawInSceneView=false;
                 originalSpawn=nav.spawn;oldAnchor=nav.anchorAtSpawn;oldLimits=nav.useRoomLimits;
                 tempSpawn=new GameObject("Office0 · Live origin"){hideFlags=HideFlags.DontSave}.transform;
                 tempSpawn.SetPositionAndRotation(new Vector3(0,1.60f,0),Quaternion.Euler(28,0,0));
@@ -125,12 +151,12 @@ namespace RoomXR
                 oldColor=camera.backgroundColor;oldClear=camera.clearFlags;originalCamera=true;
                 camera.clearFlags=CameraClearFlags.SolidColor;
                 camera.backgroundColor=new Color(.025f,.043f,.068f);
-                viewer.BeginLive(Matrix4x4.identity);hadSource=true;
+                viewer.BeginLive(Matrix4x4.identity,head,flow);hadSource=true;
                 if(ShowProgress)CreateHud();
                 string problem=ConfigurationError();
                 if(problem!=null)throw new InvalidOperationException(problem);
                 Status="准备启动 GPS-SLAM";
-                Debug.Log($"LIVE_MAPVR start={Dataset} target={Rate} preset={(Balanced?"balanced":"quick")} pico={pico} check={verify} voxelBlocks={VoxelBlocks} keyframeRgb={KeyframeRgb}");
+                Debug.Log($"LIVE_MAPVR start={Dataset} target={Rate} preset={(Balanced?"balanced":"quick")} pico={pico} check={verify} voxelBlocks={VoxelBlocks} keyframeRgb={KeyframeRgb} drawProof=postRender");
             }catch(Exception e){Fail(e.Message);}
         }
         void CreateHud(){
@@ -150,11 +176,13 @@ namespace RoomXR
             double time=EditorApplication.timeSinceStartup;
             if(time>=nextMemory){
                 nextMemory=time+.5;
-                if(!PreviewMemory.Read(out var c,out var r) || !PreviewMemory.Enough(c,r,256UL<<20)){
+                if(!PreviewMemory.Read(out var c,out var r,out var usedCommit,out var usedRam) || !PreviewMemory.Enough(c,r,256UL<<20)){
                     Debug.LogWarning("LIVE_MAPVR safety=low_memory");
                     EditorApplication.ExitPlaymode();return;
                 }
-                if(pipe==null && Failure==null && hadSource){
+                minCommit=Math.Min(minCommit,c);minRam=Math.Min(minRam,r);
+                peakCommit=Math.Max(peakCommit,usedCommit);peakRam=Math.Max(peakRam,usedRam);
+                if(pipe==null && Failure==null && hadSource && !flow.EditorPause){
                     // Co-located VR and SLAM require room for CUDA's initial allocations.
                     // Wait in the empty scene rather than launching and repeatedly failing.
                     if(c < (8704UL<<20)){
@@ -163,68 +191,114 @@ namespace RoomXR
                         if(time>=nextReport){nextReport=time+5;Debug.Log($"LIVE_MAPVR waitingMiB={c>>20} startMiB=8704");}
                     }else{
                         try{
-                            pipe=new LiveMapPipe(Python,Repository,Dataset,Rate,Balanced?"balanced":"quick",VoxelBlocks,KeyframeRgb);
+                            pipe=new LiveMapPipe(Python,Repository,Dataset,Rate,Balanced?"balanced":"quick",VoxelBlocks,KeyframeRgb,
+                                bytes=>PreviewMemory.Read(out var commit,out var ram) && PreviewMemory.Enough(commit,ram,(ulong)bytes+(256UL<<20)));
                             Status="模拟相机预热，正在初始化 CUDA";
                             if(hud)hud.text="OFFICE 0   /   STARTING GPS-SLAM";
                         }catch(Exception e){Fail(e.Message);}
                     }
                 }
             }
-            if(verify && (time>deadline || (finishAt>0 && time>finishAt))){
-                Debug.Log($"LIVE_MAPVR checkEnd={Done} displayed={MapRevision} drawn={lastDraw} applied={Applied}");
+            if(verify && (time>deadline || (finishAt>0 && time>finishAt) ||
+                          (!Done && finalWaitAt>0 && time-finalWaitAt>30))){
+                bool passed=Done && Failure==null && flow.Verified(pipe?.Latest);
+                Debug.Log($"LIVE_MAPVR checkEnd={passed} displayed={MapRevision} drawn={flow.Drawn} applied={Applied} rendered={Drawn}");
                 EditorApplication.ExitPlaymode();
             }
         }
         void Play(PlayModeStateChange change){if(change==PlayModeStateChange.ExitingPlayMode)Stop();}
         void Fail(string message){
-            Failure=message;Status="实时建图暂停 · "+message;
+            Failure=message;Status="本轮建图已停止 · "+message;
             Debug.LogWarning("LIVE_MAPVR error="+message.Replace('\n',' ').Replace('\r',' '));
             if(hud){hud.color=new Color(1,.6f,.2f);hud.text="OFFICE 0    /    CHECK UNITY LOG";}
-            pipe?.Dispose();pipe=null;
+            ClosePipe("error");
+            if(viewer && viewer.IsLive)viewer.ReleaseLiveBuffers();
             if(verify)finishAt=EditorApplication.timeSinceStartup+3;
         }
+        void ClosePipe(string reason){
+            if(pipe==null)return;
+            pipe.Dispose();
+            if(!Done)ReportFlow(reason);
+            pipe=null;staging=null;
+        }
+        void ReportFlow(string reason){
+            var s=pipe.Stats;
+            Debug.Log(FormattableString.Invariant($"LIVE_MAPVR flow={reason} id={Session} produced={pipe.Latest?.updates??0} received={s.received} decoded={s.decoded} upstream={s.upstream} overwritten={s.overwritten} superseded={flow.Superseded} applied={Applied} rendered={Drawn} undrawn={flow.Undrawn} cancelled={s.cancelled+(staging==null?0:1)} failed={s.failed} bytes={s.bytes} receiveMs={s.receiveMs:F1} decodeMs={s.decodeMs:F1} minCommitMiB={minCommit>>20} minRamMiB={minRam>>20} peakCommitMiB={peakCommit>>20} peakRamMiB={peakRam>>20}"));
+        }
+        // This runs on the target Game camera, after its render callback. It
+        // cannot prove GPU completion or reception by either headset decoder.
+        void AfterRender(Camera camera){
+            if(shutdown || Done || pipe==null || !head || !viewer || !viewer.IsLive || camera!=head)return;
+            double now=LiveMapPipe.NowMs;
+            bool first=flow.Post(Time.frameCount,head.stereoEnabled,now,out bool recovered);
+            if(first)
+                Debug.Log(FormattableString.Invariant($"LIVE_MAPVR drawn={flow.Drawn} visible={viewer.VisibleCount} stereo={head.stereoEnabled} renderMs={now-appliedAt:F1} readyToDrawMs={now-packetAt:F1}"));
+            if(recovered)
+                Debug.Log(FormattableString.Invariant($"LIVE_MAPVR recovery={flow.RecoveryReason} recoveryMs={flow.RecoveryMs:F1} version={flow.Drawn}"));
+        }
         void LateUpdate(){
-            if(shutdown || pipe==null || !viewer || !viewer.IsLive)return;
+            if(shutdown || Done || pipe==null || !viewer || !viewer.IsLive)return;
             try{
                 var keyboard=Keyboard.current;
                 if(Application.isFocused && keyboard!=null && keyboard.pKey.wasPressedThisFrame)TogglePause();
                 if(pipe.Error!=null)throw new InvalidOperationException(pipe.Error);
                 if(pipe.Stalled && pipe.Latest?.state!="done")throw new TimeoutException("超过 20 秒未收到建图响应，请检查训练器");
-                if(staging==null){
-                    staging=pipe.Take();
+                var nowMs=LiveMapPipe.NowMs;
+                double gap=flow.Tick(nowMs,Application.isFocused,pipe.Latest?.mapped??0);
+                if(gap>=250)Debug.Log(FormattableString.Invariant($"LIVE_MAPVR gapMs={gap:F1} focused={Application.isFocused} version={MapRevision}"));
+                // One pending snapshot plus one upload. On resume and for the
+                // final map, supersede an obsolete upload before touching the front.
+                var next=pipe.Take(staging!=null && !flow.CanReplace);
+                if(next!=null){
                     if(staging!=null){
-                        if(Applied==0)viewer.SetLiveAlignment(MapAlignment(tempSpawn.position,staging.report.up));
-                        viewer.StageLive(staging);
+                        flow.Replaced();
+                        pipe.Recycle(staging.packet);
                     }
+                    staging=next;uploadAt=LiveMapPipe.NowMs;
+                    if(!aligned){
+                        viewer.SetLiveAlignment(MapAlignment(tempSpawn.position,staging.report.up));
+                        aligned=true;
+                    }
+                    viewer.StageLive(staging);
                 }
                 if(staging!=null && viewer.PumpLive(staging,head)){
-                    Applied++;
+                    appliedAt=LiveMapPipe.NowMs;packetAt=staging.readyAt;
                     var r=staging.report;
-                    Debug.Log($"LIVE_MAPVR apply={r.mapped} total={Total} count={r.count} updates={r.updates} decodedMs={staging.decodeMs:F1} selected={viewer.LastPoint?.MapFrame??0}");
+                    Debug.Log(FormattableString.Invariant($"LIVE_MAPVR apply={r.mapped} total={Total} count={r.count} updates={r.updates} decodedMs={staging.decodeMs:F1} selected={viewer.LastPoint?.MapFrame??0} ageMs={r.ageMs} receiveMs={staging.receiveMs:F1} queueMs={uploadAt-packetAt:F1} uploadMs={appliedAt-uploadAt:F1}"));
                     pipe.Recycle(staging.packet);staging=null;
-                }
-                if(lastDraw!=viewer.LiveDrawnFrame){
-                    lastDraw=viewer.LiveDrawnFrame;
-                    if(lastDraw==Total || lastDraw<=13)Debug.Log($"LIVE_MAPVR drawn={lastDraw} visible={viewer.VisibleCount}");
                 }
                 var t=pipe.Latest;
                 if(t==null)return;
                 double now=EditorApplication.timeSinceStartup;
-                if(!Done && t.state=="done" && viewer.LiveFrame==Total){
-                    Done=true;finishAt=now+8;
+                if(t.paused!=lastPaused){
+                    lastPaused=t.paused;
+                    Debug.Log($"LIVE_MAPVR confirmedPause={lastPaused} tracked={t.step} mapped={t.mapped}");
+                }
+                bool waiting=t.state=="done" && !flow.FinalDrawn;
+                if(waiting && finalWaitAt==0)finalWaitAt=now;
+                if(waiting && now-finalWaitAt>2 && !loggedWaiting){
+                    loggedWaiting=true;
+                    Debug.LogWarning($"LIVE_MAPVR waitingForDraw={Total} lastDrawn={flow.Drawn} visible={viewer.VisibleCount} stereo={head.stereoEnabled}");
+                }
+                if(!Done && flow.Verified(t)){
+                    // No further upload is possible. Keep only the rendered map,
+                    // its sort/LOD buffers and point index for free exploration.
+                    viewer.ReleaseLiveBuffers();
+                    Done=true;nextHud=0;finishAt=now+8;
+                    ReportFlow("complete");
                     Debug.Log($"LIVE_MAPVR done={Total} tracked={t.step} produced={t.updates} applied={Applied} id={t.id}");
                 }
                 if(now>=nextReport && !Done){
                     nextReport=now+3;
-                    Debug.Log($"LIVE_MAPVR captured={t.captured} tracked={t.step} mapped={t.mapped} shown={MapRevision} drawn={lastDraw} total={Total} fps={t.fps:F1} paused={t.paused}");
+                    Debug.Log($"LIVE_MAPVR captured={t.captured} tracked={t.step} mapped={t.mapped} shown={MapRevision} drawn={flow.Drawn} total={Total} fps={t.fps:F1} paused={t.paused}");
                 }
                 if(now>=nextHud){
                     nextHud=now+.33;
-                    string phase=Done?"完成，可继续探索":t.paused?"暂停输入":t.step==Total?"校验结果":"建图中";
-                    Status=$"{phase}   采集 {t.captured} / {Total}   跟踪 {t.step}   已显示 {MapRevision}   {t.fps:0.0} FPS";
+                    string phase=Done?"完成，可继续探索":waiting?"等待绘制末帧，按 A 复位":t.paused?"暂停输入":t.step==Total?"校验结果":"建图中";
+                    Status=$"{phase}   采集 {t.captured} / {Total}   跟踪 {t.step}   已绘制 {flow.Drawn}   {t.fps:0.0} FPS";
                     if(hud){
-                        string label=Done?"COMPLETE":t.paused?"PAUSED":t.step==Total?"SAVING":MapRevision==0?"BUILDING":"LIVE";
-                        hud.text=$"OFFICE 0   /   {label}      RGB-D  {t.step} / {Total}      MAP  {MapRevision}";
+                        string label=Done?"COMPLETE":waiting?"LOOK AT MAP / A RESET":t.paused?"PAUSED":t.step==Total?"SAVING":MapRevision==0?"BUILDING":"LIVE";
+                        hud.text=$"OFFICE 0   /   {label}      RGB-D  {t.step} / {Total}      MAP  {flow.Drawn}";
                     }
                 }
             }catch(Exception e){Fail(e.Message);}
@@ -234,10 +308,12 @@ namespace RoomXR
             if(shutdown)return;
             shutdown=true;
             EditorApplication.update-=Watch;
+            EditorApplication.pauseStateChanged-=PauseChanged;
+            Camera.onPostRender-=AfterRender;
             AssemblyReloadEvents.beforeAssemblyReload-=Stop;
             EditorApplication.playModeStateChanged-=Play;
-            pipe?.Dispose();pipe=null;staging=null;
-            if(hadSource && viewer){viewer.EndLive();viewer.drawInSceneView=wasScene;}
+            ClosePipe(Done?"end":"stop");
+            if(hadSource && viewer)viewer.EndLive();
             if(nav && tempSpawn){nav.spawn=originalSpawn;nav.useRoomLimits=oldLimits;nav.anchorAtSpawn=oldAnchor;}
             if(head && originalCamera){head.backgroundColor=oldColor;head.clearFlags=oldClear;}
             if(tempSpawn)Destroy(tempSpawn.gameObject);
