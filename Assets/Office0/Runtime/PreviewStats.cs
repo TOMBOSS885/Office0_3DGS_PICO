@@ -16,7 +16,13 @@ namespace RoomXR
             float t=v.previewOpacity;
             v.fastPreview=v.lodActive=false;
             v.lodPressure=.35f;v.focusRay=Vector3.forward;v.usesEyeGaze=false;
-            if(input.Count<500000||t<=0||t>.5f)return null;
+            // A SceneView may already have bound the desktop shader before
+            // Start. Rebind even when retaining every source splat.
+            if(input.Count<500000||t<=0||t>.5f){
+                v.Load(input,false);
+                Debug.Log($"LIVE_FULL source={input.Count} reason={(t<=0?"reference":input.Count<500000?"small-cloud":"invalid-threshold")} degrees={v.focusDegrees} opacity={t}");
+                return null;
+            }
             if(v.dynamicLod && input.Count<=PreviewLod.MaxCount){
                 v.lodActive=true;
                 v.Load(input,false);
@@ -35,7 +41,7 @@ namespace RoomXR
             }
             int n=0;
             for(int i=0;i<input.Count;i++)if(Keep(i))n++;
-            if(n==0||n==input.Count)return null;
+            if(n==0||n==input.Count){v.Load(input,false);return null;}
             var centers=new Vector4[n];
             int stride=input.Words*4;
             var packed=new byte[checked(stride*n)];
@@ -201,7 +207,7 @@ namespace RoomXR
             Debug.Log($"LIVE_TEST fast={viewer.fastPreview}");
             start=Time.realtimeSinceStartup;
             warmupUntil=start+2f;
-            Debug.Log($"LIVE_PLAY gpu={SystemInfo.graphicsDeviceName} cloud={viewer.cloud.Count} SH={Mathf.Min(viewer.cloud.Degree,viewer.shDegree)} mobile={viewer.mobilePass}");
+            Debug.Log($"LIVE_PLAY gpu={SystemInfo.graphicsDeviceName} cloud={viewer.cloud.Count} SH={Mathf.Min(viewer.cloud.Degree,viewer.shDegree)} mobile={viewer.mobilePass} mirror={viewer.previewMirror} degrees={viewer.focusDegrees} opacity={viewer.previewOpacity}");
         }
         void OnDestroy(){
             if(!configured)return;

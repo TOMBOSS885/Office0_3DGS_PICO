@@ -60,6 +60,12 @@ namespace RoomXR
             var viewer=UnityEngine.Object.FindFirstObjectByType<GaussianViewer>();
             if(!viewer || !viewer.cloud)return;
             long bytes=(long)viewer.cloud.Count*(viewer.cloud.Words*4+16);
+            viewer.ReleaseEditView();
+            if(Read(out var commit,out var ram) && !Enough(commit,ram,(ulong)(2*bytes)+GiB)){
+                // Reclaim unused editor assets before keeping the same Play
+                // safety margin. Never force a collection during XR frames.
+                EditorUtility.UnloadUnusedAssetsImmediate();
+            }
             if(!Check("播放",2*bytes+(long)GiB)){
                 viewer.SuspendForMemory();
                 EditorApplication.isPlaying=false;

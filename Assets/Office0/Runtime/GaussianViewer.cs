@@ -58,7 +58,7 @@ namespace RoomXR
         [Tooltip("只使用有效的 XR 眼动注视点。不可用时自动使用头部前向。")]
         public bool preferEyeGaze=true;
         [Tooltip("中心原画区的半角（度）。提高会增加显卡负载。")]
-        [Range(3f,16f)] public float focusDegrees=6f;
+        [Range(3f,16f)] public float focusDegrees=8f;
         [Tooltip("根据渲染耗时调整外围采样。中心原画区不参与降级。")]
         public bool adaptiveLod=true;
         [System.NonSerialized] public bool lodActive;
@@ -70,6 +70,11 @@ namespace RoomXR
         // consecutive slices of the same back-to-front order.
         const int QuadsPerBlock=PreviewPolicy.BlockSize;
         double retryBindAt;
+        internal void ReleaseEditView(){
+            // Editor cameras no longer need desktop buffers during the Play
+            // transition. The XR pass creates its own material and order.
+            Release();
+        }
         internal void SuspendForMemory(){
             Release();
             retryBindAt=UnityEditor.EditorApplication.timeSinceStartup+10;
@@ -211,9 +216,13 @@ namespace RoomXR
             mat=new Material(shader){hideFlags=HideFlags.HideAndDontSave,enableInstancing=true};
             mat.SetBuffer("_Centers",centers);mat.SetBuffer("_Data",packed);mat.SetInt("_Words",cloud.Words);
 #if UNITY_EDITOR_WIN
-            if(lodActive && previewPass && !mobilePass && n<=PreviewLod.MaxCount){
-                lod=new PreviewLod(cloud);
-                mat.EnableKeyword("ROOM_LOD");
+            if(previewPass && !mobilePass){
+                if(lodActive && n<=PreviewLod.MaxCount){
+                    lod=new PreviewLod(cloud);
+                    mat.EnableKeyword("ROOM_LOD");
+                }else mat.EnableKeyword("ROOM_PREVIEW");
+                // The full-resolution and fixed paths use plain 32-bit IDs,
+                // but can reuse the same 16-bit quad topology as dynamic LOD.
                 var block=new ushort[QuadsPerBlock*6];
                 for(int i=0;i<QuadsPerBlock;i++){
                     int k=6*i,b=4*i;
@@ -223,12 +232,11 @@ namespace RoomXR
                 quadIndices=new GraphicsBuffer(GraphicsBuffer.Target.Index,block.Length,2);
                 quadIndices.SetData(block);
                 mat.SetInt("_BlockSize",QuadsPerBlock);
-                Debug.Log($"LIVE_BUFFERS quadIndexBytes={block.Length*2} lodAttributeBytes={lod.AttributeBytes}");
+                Debug.Log($"LIVE_BUFFERS quadIndexBytes={block.Length*2} lodAttributeBytes={lod?.AttributeBytes??0}");
             }
 #endif
-            if(mobilePass)mat.EnableKeyword("ROOM_MOBILE");
-            if((mobilePass||previewPass) && quadIndices==null){
-                if(previewPass && !mobilePass)mat.EnableKeyword("ROOM_PREVIEW");
+            if(mobilePass){
+                mat.EnableKeyword("ROOM_MOBILE");
                 quadIndices=new GraphicsBuffer(GraphicsBuffer.Target.Index,checked(n*6),4);
                 var ids=scratch.Length>=6?scratch:new uint[6];
                 for(int first=0;first<n;first+=ids.Length/6){
@@ -367,7 +375,7 @@ namespace RoomXR
             var rp=new RenderParams(mat){camera=cam,worldBounds=b,matProps=props,layer=gameObject.layer,
                  shadowCastingMode=ShadowCastingMode.Off,receiveShadows=false,lightProbeUsage=LightProbeUsage.Off};
 #if UNITY_EDITOR_WIN
-            if(lod!=null){
+            if(previewPass && !mobilePass && quadIndices!=null){
                 props.SetInt("_OrderCount",view.count);
                 int instances=PreviewPolicy.Instances(view.count);
                 Graphics.RenderPrimitivesIndexed(rp,MeshTopology.Triangles,quadIndices,QuadsPerBlock*6,0,instances);

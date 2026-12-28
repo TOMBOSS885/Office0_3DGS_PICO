@@ -24,7 +24,8 @@ Shader "Office0/Stereo Gaussian"
             float4x4 _CloudToWorld, _WorldToCloud;
             float _Bands, _Footprint, _Radius;
             uint _Words;
-            #if defined(ROOM_LOD)
+            #if defined(ROOM_LOD) || defined(ROOM_PREVIEW)
+            #define ROOM_BLOCKS 1
             uint _OrderCount, _BlockSize;
             struct InVertex { uint vid : SV_VertexID; uint instanceID : SV_InstanceID; };
             #else
@@ -70,12 +71,12 @@ Shader "Office0/Stereo Gaussian"
             }
             Pixels Vert(InVertex input) {
                 Pixels o;
-                #if !defined(ROOM_LOD) || defined(UNITY_STEREO_INSTANCING_ENABLED)
+                #if !defined(ROOM_BLOCKS) || defined(UNITY_STEREO_INSTANCING_ENABLED)
                 UNITY_SETUP_INSTANCE_ID(input);
                 #endif
                 UNITY_INITIALIZE_OUTPUT(Pixels,o);
                 UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(o);
-                #if defined(ROOM_LOD)
+                #if defined(ROOM_BLOCKS)
                 uint block=input.instanceID;
                 #if defined(UNITY_STEREO_INSTANCING_ENABLED)
                 block>>=1u;
@@ -83,10 +84,14 @@ Shader "Office0/Stereo Gaussian"
                 uint slot=block*_BlockSize+(input.vid>>2u);
                 if(slot>=_OrderCount){o.vertex=float4(2,2,2,1);return o;}
                 uint entry=_Order[slot];
+                #if defined(ROOM_LOD)
                 uint id=entry&0x3fffffu;
                 uint alphaCode=(entry>>22u)&127u;
                 float fade=float(entry>>29u)*(1./7.);
-                #elif defined(ROOM_MOBILE) || defined(ROOM_PREVIEW)
+                #else
+                uint id=entry;
+                #endif
+                #elif defined(ROOM_MOBILE)
                 uint id=_Order[input.vid>>2u];
                 #else
                 uint id=_Order[input.vid/6u];
