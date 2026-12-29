@@ -20,9 +20,10 @@ namespace RoomXR
         static GaussianCloud source;
         static Camera cam;
         static RenderTexture target;
-        static double deadline, next;
+        static double deadline, next, videoDeadline;
         static int draws, initialCount;
-        static bool started;
+        static bool started, checkVideo;
+        const int Frames = 48;
         static ulong minCommit, minRam;
 
         [MenuItem(Menu, true)]
@@ -35,11 +36,12 @@ namespace RoomXR
                 minCommit < (10UL << 30) || minRam < (6UL << 30))
             {
                 Debug.LogWarning("STREAM_CHECK preflight=blocked");
+                if (Application.isBatchMode) EditorApplication.Exit(2);
                 return;
             }
             started = true;
             initialCount = draws = 0;
-            next = 0;
+            next = videoDeadline = 0;
             try
             {
                 scene = EditorSceneManager.OpenPreviewScene("Assets/Scenes/Office0Stream.unity");
@@ -67,14 +69,22 @@ namespace RoomXR
                 cam.targetTexture = target = new RenderTexture(960, 540, 24, RenderTextureFormat.ARGB32);
                 cam.aspect = target.width / (float)target.height;
                 session = new GaussianStreamSession(viewer, cam, null, false);
-                session.Connect(live, 48);
+                checkVideo = live.showRgbd;
+                session.Connect(live, Frames);
                 deadline = EditorApplication.timeSinceStartup + 75;
                 EditorApplication.update += Tick;
                 EditorApplication.quitting += Stop;
                 AssemblyReloadEvents.beforeAssemblyReload += Stop;
                 Debug.Log($"STREAM_CHECK start={session.Folder} gpu={SystemInfo.graphicsDeviceName}");
             }
-            catch (Exception e) { Stop(); Debug.LogException(e); }
+            catch (Exception e) { Failed(e); }
+        }
+
+        static void Failed(Exception error)
+        {
+            Stop();
+            Debug.LogException(error);
+            if (Application.isBatchMode) EditorApplication.Exit(1);
         }
 
         static void Tick()
@@ -85,7 +95,8 @@ namespace RoomXR
                 if (now < next) return;
                 next = now + .012;
                 if (EditorApplication.isPlayingOrWillChangePlaymode || now > deadline ||
-                    !PreviewMemory.Read(out var commit, out var ram) || !PreviewMemory.Enough(commit, ram, 1UL << 30))
+                    !PreviewMemory.Read(out var commit, out var ram) || commit < (10UL << 30) ||
+                    !PreviewMemory.Enough(commit, ram, 1UL << 30))
                     throw new OperationCanceledException("Stream check cancelled, timed out or memory low");
                 minCommit = Math.Min(minCommit, commit);
                 minRam = Math.Min(minRam, ram);
@@ -105,9 +116,15 @@ namespace RoomXR
                     }
                 }
                 if (!session.Finished) return;
+                if (checkVideo && session.LastVideoFrame != Frames-1)
+                {
+                    if (videoDeadline == 0) videoDeadline = now + 3;
+                    if (now < videoDeadline) return;
+                    throw new InvalidDataException($"Last RGB-D frame missing, got {session.LastVideoFrame}. {session.CameraStatus}");
+                }
                 Finish();
             }
-            catch (Exception e) { Stop(); Debug.LogException(e); }
+            catch (Exception e) { Failed(e); }
         }
 
         static Color32[] Save(string name)
@@ -129,6 +146,9 @@ namespace RoomXR
         {
             if (draws < 2 || viewer.VisibleCount < 1 || viewer.cloud.Count <= initialCount)
                 throw new InvalidDataException("RGB-D fusion did not produce visible geometry");
+            if (session.AppliedSourceFrame != Frames-1 || session.DrawnVersion != viewer.LiveFrame)
+                throw new InvalidDataException("The final source frame was not drawn");
+            int videoFrame = session.LastVideoFrame;
             int revision = viewer.LiveFrame, visible = viewer.VisibleCount, count = viewer.cloud.Count;
             var surface = viewer.GetSurface();
             if (surface == null || !surface.Ready || !surface.Cast(new Ray(cam.transform.position,cam.transform.forward),
@@ -138,6 +158,17 @@ namespace RoomXR
             int lit = 0;
             foreach (var c in pixels) if (c.r>40 || c.g>40 || c.b>40) lit++;
             if (lit < 1000) throw new Exception("RGB-D map contains no visible pixels");
+            // Hold the final map still and move only the observer in this
+            // disposable scene. The RGB-D source never drives this transform.
+            cam.transform.Translate(.12f, 0, 0, Space.Self);
+            cam.transform.Rotate(0, 12, 0, Space.World);
+            cam.Render();
+            var other = Save("free-view");
+            int different = 0;
+            for (int i = 0; i < pixels.Length; ++i)
+                if (Math.Abs(pixels[i].g - other[i].g) > 10) ++different;
+            if (viewer.VisibleCount < 1 || different < pixels.Length / 50 || viewer.LiveFrame != revision)
+                throw new Exception("Could not verify an independent view of the same map");
             session.Dispose();
             var file = viewer.GetComponent<StaticGaussianSource>();
             source = file.model;
@@ -151,10 +182,11 @@ namespace RoomXR
             file.maxPoints = source.Count;
             if (!StaticGaussianSource.CheckPlayLimit(viewer, out _)) throw new Exception("Exact-limit static model rejected");
             file.maxPoints = previous;
-            string result = $"STREAM_CHECK PASS input=RGBD staticLimit=true centerHit=true draws={draws} revision={revision} count={count} visible={visible} lit={lit} minCommitMiB={minCommit>>20} minRamMiB={minRam>>20}";
+            string result = $"STREAM_CHECK PASS input=RGBD staticLimit=true centerHit=true draws={draws} revision={revision} sourceFrame={session.AppliedSourceFrame} videoFrame={videoFrame} count={count} visible={visible} lit={lit} changedPixels={different} minCommitMiB={minCommit>>20} minRamMiB={minRam>>20}";
             File.WriteAllText(Path.Combine(session.Folder, "check.txt"), result);
             Debug.Log(result);
             Stop();
+            if (Application.isBatchMode) EditorApplication.Exit(0);
         }
 
         static void Stop()

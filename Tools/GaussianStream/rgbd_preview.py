@@ -263,12 +263,13 @@ def show(args, feed):
     shown = 0
     last = report = 0
     previous_shown = 0
+    reported_rev = -1
     display_fps = 0.
     current = None
     size = None
 
     def tick():
-        nonlocal shown, last, report, previous_shown, display_fps, current, size
+        nonlocal shown, last, report, previous_shown, display_fps, current, size, reported_rev
         if feed.stop.is_set():
             root.destroy()
             return
@@ -287,9 +288,12 @@ def show(args, feed):
                 view.itemconfigure("waiting",state="hidden")
                 view.photo = ImageTk.PhotoImage(img)
                 view.itemconfigure("pixels",image=view.photo)
-            if shown == 1 or now-report >= 1:
+            sample_fps = not report or now-report >= 1
+            if sample_fps:
                 if report: display_fps = (shown - previous_shown) / max(.001,now-report)
                 previous_shown, report = shown, now
+            if sample_fps or rev != reported_rev:
+                reported_rev = rev
                 print(f"FRAME id={frame_id} rev={rev} timestampUs={stamp} session={feed.session.hex} shown={shown} received={feed.received} "
                       f"fps={display_fps:.1f} size={wh[0]}x{wh[1]} bytes={feed.bytes}",flush=True)
             version = f"v{rev}" if rev else "未关联版本"

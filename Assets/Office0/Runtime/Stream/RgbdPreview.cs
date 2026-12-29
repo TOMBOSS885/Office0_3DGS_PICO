@@ -17,10 +17,12 @@ namespace RoomXR
         Process process;
         string startedFor;
         volatile string state;
+        volatile int lastShown = -1;
         bool attempted, complete;
         double nextPoll;
 
         public string Status => state;
+        internal int LastShown => lastShown;
 
         public RgbdPreview(LiveGaussianSource input, string root, StreamLog log)
         {
@@ -61,6 +63,7 @@ namespace RoomXR
             {
                 Close();
                 startedFor = session;
+                lastShown = -1;
                 attempted = false;
             }
             if (attempted && GaussianProtocol.NowMs >= nextPoll)
@@ -101,6 +104,11 @@ namespace RoomXR
         {
             if (e.Data == null || sender != process) return;
             string line = e.Data;
+            if (line.StartsWith("FRAME id=", StringComparison.Ordinal))
+            {
+                int end = line.IndexOf(' ', 9);
+                if (end > 9 && int.TryParse(line.AsSpan(9, end-9), out int frameId)) lastShown = frameId;
+            }
             if (line.StartsWith("STATE ", StringComparison.Ordinal)) state = line.Substring(6);
             else if (line.StartsWith("WAIT ", StringComparison.Ordinal)) state = line.Substring(5);
             log.Video(line);

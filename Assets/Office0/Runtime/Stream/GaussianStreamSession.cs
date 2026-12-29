@@ -37,6 +37,8 @@ namespace RoomXR
         public void ReopenPreview() => UpdateVideo(true);
         public string Progress => server?.Progress;
         public int DrawnVersion { get; private set; }
+        internal int LastVideoFrame => preview?.LastShown ?? -1;
+        internal ulong AppliedSourceFrame { get; private set; } = ulong.MaxValue;
         public bool Paused { get; private set; }
         public bool Finished { get; private set; }
         public string Error { get; private set; }
@@ -76,7 +78,7 @@ namespace RoomXR
             viewer.BeginLive(camera);
             rig = new StreamRig(nav, camera);
             Camera.onPostRender += PostRender;
-            if (input.showRgbd && Application.isPlaying)
+            if (input.showRgbd && (Application.isPlaying || testFrames > 0))
             {
                 try { preview = new RgbdPreview(input, root, log); }
                 catch (Exception e) { VideoFailed(e); }
@@ -182,6 +184,7 @@ namespace RoomXR
                     {
                         if (newMap) { rig.Place(placement.Spawn); DrawnVersion = 0; }
                         readyAt = pending.ReadyMs;
+                        AppliedSourceFrame = pending.SourceFrame;
                         appliedSource = $"session={pending.Session} " + GaussianProtocol.Trace(pending.SourceFrame, pending.SourceUs);
                         applied++;
                         uploaded += viewer.UploadedPoints;
