@@ -218,9 +218,13 @@ namespace RoomXR
         {
             using var stream = tcp.GetStream();
             bool synced = false;
+            bool? version2 = null;
             while (!stopping && error == null)
             {
                 Header h = protocol.ReadHeader(stream);
+                if (version2.HasValue && version2.Value != h.V2)
+                    throw new InvalidDataException("GSP version changed within one connection");
+                version2 = h.V2;
                 if (retired.Contains(h.Session))
                     throw new IOException("retired session " + h);
                 // A camera may produce RGB-D before it has enough features
@@ -285,6 +289,9 @@ namespace RoomXR
                 if (i >= 39) throw new IOException("GSP connect timeout");
             }
             tcp.EndConnect(result);
+            // A single map update can be several MiB. Keep a few 64 KiB reads
+            // in flight even when the consumer is temporarily descheduled.
+            if (tcp.ReceiveBufferSize < 1024 * 1024) tcp.ReceiveBufferSize = 1024 * 1024;
             tcp.ReceiveTimeout = 15000;
         }
 

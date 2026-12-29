@@ -119,6 +119,17 @@ class ProtocolTests(unittest.TestCase):
 
 
 class ServerTests(unittest.TestCase):
+    def test_depth_keeps_all_uint16_values_including_zero_and_saturation(self):
+        raw = np.arange(65536, dtype=np.uint16).reshape(256,256)
+        rgb = np.zeros((256,256,3), dtype=np.uint8)
+        with video.RgbdServer(SID, port=0) as server, connect(server.port) as client:
+            server.publish_arrays(8, 3050, rgb, raw, 1000, 4)
+            frame = video.read_frame(client)
+            with Image.open(BytesIO(frame.depth_png)) as image:
+                np.testing.assert_array_equal(np.asarray(image), raw)
+            self.assertEqual((frame.frame_id, frame.timestamp_us, frame.revision), (8,3050,4))
+            self.assertTrue(server.flush(1))
+
     def test_rejoin_waits_for_newest_array_after_idle(self):
         with video.RgbdServer(SID, port=0, fps=2) as server:
             with connect(server.port) as client:

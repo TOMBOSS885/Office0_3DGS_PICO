@@ -77,6 +77,8 @@ namespace RoomXR
         const int CenterBytes = 16, PackedBytes = 72, PointBytes = CenterBytes + PackedBytes;
         const int ChunkBytes = 65536, CompactBytes = 20;
         readonly byte[] scratch = new byte[ChunkBytes];
+        readonly byte[] input = new byte[ChunkBytes];
+        int buffered, offset, toRead;
         readonly int maxPoints;
         readonly Func<long, bool> canAllocate;
         readonly Func<bool> cancelled;
@@ -139,22 +141,52 @@ namespace RoomXR
             return extra > 0 && canAllocate != null ? new Reservation(this, extra) : null;
         }
 
+        int Pull(Stream stream, byte[] target, int pos, int count)
+        {
+            CheckStop();
+            long before = Stopwatch.GetTimestamp();
+            int n = stream.Read(target, pos, count);
+            readTicks += Stopwatch.GetTimestamp() - before;
+            if (n <= 0) throw new EndOfStreamException($"GSP EOF ({pos}/{pos+count})");
+            Interlocked.Add(ref bytes, n);
+            return n;
+        }
+
+        // Batch tiny block headers and payloads, never read beyond a transaction.
+        // Count partial socket reads immediately, even if the last byte stalls.
         void Read(Stream stream, byte[] target, int length)
         {
-            for (int pos = 0; pos < length;)
+            int pos = 0;
+            while (pos < length)
             {
                 CheckStop();
-                long before = Stopwatch.GetTimestamp();
-                int n = stream.Read(target, pos, Math.Min(ChunkBytes, length - pos));
-                readTicks += Stopwatch.GetTimestamp() - before;
-                if (n <= 0) throw new EndOfStreamException($"GSP EOF ({pos}/{length})");
-                Interlocked.Add(ref bytes, n);
-                pos += n;
+                if (buffered == 0)
+                {
+                    if (toRead <= 0) throw new InvalidDataException("GSP read beyond payload");
+                    if (length-pos >= ChunkBytes || length-pos == toRead)
+                    {
+                        int n = Pull(stream, target, pos, Math.Min(ChunkBytes, toRead));
+                        toRead -= n;
+                        pos += n;
+                        continue;
+                    }
+                    buffered = Pull(stream, input, 0, Math.Min(ChunkBytes, toRead));
+                    toRead -= buffered;
+                    offset = 0;
+                }
+                int take = Math.Min(buffered, length-pos);
+                Buffer.BlockCopy(input, offset, target, pos, take);
+                pos += take;
+                offset += take;
+                buffered -= take;
             }
         }
 
         internal Header ReadHeader(Stream stream)
         {
+            // A reconnect may follow an incomplete payload.
+            buffered = offset = 0;
+            toRead = HeaderBytes;
             Read(stream, scratch, HeaderBytes);
             var b = scratch;
             uint magic = BitConverter.ToUInt32(b, 0);
@@ -190,6 +222,7 @@ namespace RoomXR
             h.ChangedPoints = (int)(data / PointBytes);
             if (h.V2)
             {
+                toRead = h.TraceBytes;
                 Read(stream, scratch, h.TraceBytes);
                 h.SourceFrame = BitConverter.ToUInt64(scratch, 0);
                 h.SourceUs = BitConverter.ToUInt64(scratch, 8);
@@ -201,6 +234,7 @@ namespace RoomXR
             if (h.ChangedPoints < 0 || (snapshot && h.ChangedPoints < h.BlockCount) ||
                 saved < 0 || saved % saving != 0 || saved > (h.V2 ? (long)h.ChangedPoints * saving : 0))
                 throw new InvalidDataException("GSP invalid payload size " + h);
+            toRead = h.PayloadBytes - h.TraceBytes;
             return h;
         }
 

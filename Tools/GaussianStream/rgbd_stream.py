@@ -1,4 +1,4 @@
-"""GSV1 paired RGB-D preview for a trusted TCP link, independent of GSP1.
+"""GSV1 paired RGB-D for a trusted TCP link, independent of the map socket.
 
     with RgbdServer(map_state.session, port=0) as video:
         # RGB HxWx3 uint8, aligned raw depth HxW uint16. Metres = raw / units.
@@ -6,7 +6,7 @@
         # Keep the context open while viewers need the most recent pair.
 
 Wire order: <4s16sQQIdII (56 bytes), then exactly one RGB JPEG and one
-grayscale 16-bit PNG. The UUID is uuid.bytes, as in GSP1. The source supplies
+grayscale 16-bit PNG. The UUID is uuid.bytes, as in GSP1/GSP2. The source supplies
 the capture clock in microseconds and frame number. Revision 0 means unknown.
 Each pair is independent. Readers can skip frames and rejoin at the latest.
 """
@@ -142,7 +142,9 @@ class _Arrays:
     def encode(self, session):
         jpeg, png = BytesIO(), BytesIO()
         Image.fromarray(self.rgb).save(jpeg, "JPEG", quality=85)
-        Image.fromarray(self.depth).save(png, "PNG", compress_level=1)
+        # Lossless 16-bit depth. Level 3 substantially reduces RGB-D traffic
+        # on smooth surfaces without moving compression onto the map thread.
+        Image.fromarray(self.depth).save(png, "PNG", compress_level=3)
         _check_lengths(jpeg.tell(), png.tell())
         return RgbdFrame(session, self.frame_id, self.timestamp_us, self.revision,
                          jpeg.getvalue(), png.getvalue(), self.units)
@@ -176,6 +178,7 @@ class RgbdServer:
         self._pending: _Arrays | RgbdFrame | None = None
         self._latest: RgbdFrame | None = None
         self._generation = 0
+        self._offered = self._failed = 0
         self._clients: dict[socket.socket, tuple[threading.Thread, int]] = {}
         self._listener = None
         self._encoder = threading.Thread(target=self._pump, name="gsv-encode", daemon=True)
@@ -252,11 +255,13 @@ class RgbdServer:
         with self._changed:
             if self._stop.is_set():
                 raise RuntimeError("preview server closed")
+            self._offered += 1
             self._pending = pair
             self._changed.notify_all()
 
     def _pump(self):
         next_at = 0.0
+        next_report = 0.0
         while not self._stop.is_set():
             with self._changed:
                 self._changed.wait_for(lambda: self._stop.is_set()
@@ -268,11 +273,13 @@ class RgbdServer:
                 pair = self._pending
             if pair is None:
                 return
-            next_at = time.perf_counter() + self._period
+            started = time.perf_counter()
+            next_at = started + self._period
             try:
                 frame = pair.encode(self.session) if isinstance(pair, _Arrays) else pair
             except Exception:
                 log.exception("RGB-D encoding failed for frame %d", pair.frame_id)
+                self._failed += 1
                 frame = None
             with self._changed:
                 if self._pending is pair:
@@ -283,6 +290,14 @@ class RgbdServer:
                     self._latest = frame
                     self._generation += 1
                 self._changed.notify_all()
+            if frame is not None and started >= next_report:
+                next_report = started + 5.0
+                log.info("video session=%s input=%d timestampUs=%d rev=%d offered=%d ready=%d "
+                         "failed=%d mode=%s prepareMs=%.2f jpeg=%d png=%d",
+                         self.session.hex, frame.frame_id, frame.timestamp_us, frame.revision,
+                         self._offered, self._generation, self._failed,
+                         "encode" if isinstance(pair, _Arrays) else "forward",
+                         (time.perf_counter()-started)*1000, len(frame.rgb_jpeg), len(frame.depth_png))
             del pair, frame
 
     def _accept(self):
@@ -310,6 +325,8 @@ class RgbdServer:
                 self._changed.notify_all()
 
     def _serve(self, conn, last):
+        pairs = skipped = sent = 0
+        first_id = last_id = None
         try:
             conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             conn.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 128 * 1024)
@@ -333,14 +350,20 @@ class RgbdServer:
                             raise TimeoutError("preview send deadline")
                         conn.settimeout(remaining)
                         conn.sendall(view[offset:offset + 65536])
-                last = generation
+                if last_id is not None:
+                    skipped += generation - last - 1
+                else:
+                    first_id = frame.frame_id
+                pairs += 1
+                sent += HEADER.size + len(frame.rgb_jpeg) + len(frame.depth_png)
+                last, last_id = generation, frame.frame_id
                 del frame, chunk, view
                 with self._changed:
                     self._clients[conn] = threading.current_thread(), last
                     self._changed.notify_all()
         except OSError as exc:
             if not self._stop.is_set():
-                log.debug("preview disconnected: %s", exc)
+                log.warning("video session=%s disconnected: %s", self.session.hex, exc)
         finally:
             conn.close()
             with self._changed:
@@ -348,3 +371,5 @@ class RgbdServer:
                 if not self._clients:
                     self.connected.clear()
                 self._changed.notify_all()
+            log.info("video closed session=%s first=%s last=%s pairs=%d bytes=%d skippedReady=%d",
+                     self.session.hex, first_id, last_id, pairs, sent, skipped)
