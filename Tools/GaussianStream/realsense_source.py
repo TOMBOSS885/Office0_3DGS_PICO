@@ -18,12 +18,12 @@ log = logging.getLogger(__name__)
 _TIMEOUT_S = 5
 
 
-def _device_us(rs, frame, domain):
+def _frame_us(rs, frame, domain):
     # D4xx hardware timestamps come from the UVC frame timestamp. When the
     # SDK converts to global time, take that same counter directly from metadata.
-    if domain == rs.timestamp_domain.hardware_clock:
+    if domain in (rs.timestamp_domain.hardware_clock, rs.timestamp_domain.system_time):
         ms = frame.get_timestamp()
-        if math.isfinite(ms) and ms >= 0:
+        if math.isfinite(ms) and 0 <= ms < 2**64 / 1000:
             return round(ms * 1000)
     elif domain == rs.timestamp_domain.global_time:
         key = rs.frame_metadata_value.frame_timestamp
@@ -42,11 +42,12 @@ def _unwrap_us(stamp, reference):
 class RealSenseSource:
     """One reader. IDs count accepted pairs, timestamp_us follows color capture."""
 
-    def __init__(self, width=640, height=480, fps=30, serial=None):
+    def __init__(self, width=640, height=480, fps=30, serial=None, *, require_device_clock=False):
         if any(type(n) is not int or n <= 0 for n in (width, height, fps)):
             raise ValueError("width, height and fps must be positive integers")
         self.width, self.height, self.fps = width, height, fps
         self.serial = serial
+        self.require_device_clock = require_device_clock
         self._pipeline = None
 
     def __enter__(self) -> RealSenseSource:
@@ -79,6 +80,7 @@ class RealSenseSource:
         self._rs, self._pipeline = rs, pipeline
         self._next_id = 0
         self._last_pair = None
+        self._last_numbers = None
         self._domain = None
         return self
 
@@ -105,14 +107,25 @@ class RealSenseSource:
             if domain != depth.get_frame_timestamp_domain():
                 reason = "different RGB and depth clock domains"
                 continue
-            rgb_us = _device_us(self._rs, color, domain)
-            depth_us = _device_us(self._rs, depth, domain)
+            # Some Windows UVC drivers supply only SDK system-clock frame
+            # timestamps. Compare the original pair in that domain. Do not
+            # synthesize capture times from when this process read the images.
+            system_time = domain == self._rs.timestamp_domain.system_time
+            if system_time and self.require_device_clock:
+                reason = "device timestamps required, only SDK system_time available"
+                continue
+            if self._domain is not None and system_time != (self._domain == self._rs.timestamp_domain.system_time):
+                reason = "RGB-D clock changed, restart camera session"
+                continue
+            rgb_us = _frame_us(self._rs, color, domain)
+            depth_us = _frame_us(self._rs, depth, domain)
             if rgb_us is None or depth_us is None:
                 reason = f"no device timestamps ({domain}), check UVC metadata"
                 continue
-            if self._last_pair is not None:
-                rgb_us = _unwrap_us(rgb_us, self._last_pair[0])
-            depth_us = _unwrap_us(depth_us, rgb_us)
+            if not system_time:
+                if self._last_pair is not None:
+                    rgb_us = _unwrap_us(rgb_us, self._last_pair[0])
+                depth_us = _unwrap_us(depth_us, rgb_us)
             if abs(rgb_us - depth_us) * self.fps > 500_000:
                 reason = f"RGB-depth skew {abs(rgb_us - depth_us)} us exceeds half a frame"
                 continue
@@ -121,6 +134,10 @@ class RealSenseSource:
                 continue
 
             # Stream counters are independent. Compare each to its own input.
+            numbers = color.get_frame_number(), depth.get_frame_number()
+            if system_time and self._last_numbers and any(a <= b for a,b in zip(numbers, self._last_numbers)):
+                reason = "repeated or out-of-order SDK frame number"
+                continue
             aligned = self._align.process(frames)
             rgb_frame, z_frame = aligned.get_color_frame(), aligned.get_depth_frame()
             if (not rgb_frame or not z_frame
@@ -138,11 +155,15 @@ class RealSenseSource:
             result = RgbdInput(frame_id=self._next_id, timestamp_us=rgb_us,
                                rgb=rgb.copy(), depth=z.copy())
             if self._domain != domain:
-                log.info("RealSense timestamp_us = color device clock in us "
-                         "(UVC frame_timestamp, 32-bit counter unwrapped, SDK %s), "
-                         "max pair skew %.1f us", domain, 500_000 / self.fps)
+                if system_time:
+                    log.warning("RealSense SDK system_time, no hardware sync guarantee, "
+                                "max pair skew %.1f us", 500_000 / self.fps)
+                else:
+                    log.info("RealSense color device clock (SDK %s), max pair skew %.1f us",
+                             domain, 500_000 / self.fps)
                 self._domain = domain
             self._last_pair = rgb_us, depth_us
+            self._last_numbers = numbers
             self._next_id += 1
             return result
         raise TimeoutError(f"RealSense RGB-D read timed out after {_TIMEOUT_S}s: {reason}")

@@ -33,7 +33,8 @@ def frames(color_ms, depth_ms=None, domain="hardware_clock"):
 class RealSenseTests(unittest.TestCase):
     def setUp(self):
         self.rs = rs = Mock()
-        rs.timestamp_domain = SimpleNamespace(hardware_clock="hardware_clock", global_time="global_time")
+        rs.timestamp_domain = SimpleNamespace(hardware_clock="hardware_clock", global_time="global_time",
+                                             system_time="system_time")
         self.enterContext(patch.dict(sys.modules, pyrealsense2=rs))
         self.pipe = rs.pipeline.return_value
         profile = self.pipe.start.return_value
@@ -108,7 +109,21 @@ class RealSenseTests(unittest.TestCase):
         pair.get_color_frame().get_frame_metadata.assert_called_once_with(
             self.rs.frame_metadata_value.frame_timestamp)
 
-    def test_never_substitute_host_time_and_recover_after_timeout(self):
+    def test_system_time_pairs_use_sdk_timestamps_and_matching_counters(self):
+        t = 1_700_000_000_000
+        good = frames(t+100, t+106, domain="system_time")
+        good.get_color_frame().get_frame_number.return_value = 44
+        good.get_depth_frame().get_frame_number.return_value = 21
+        good.aligned.get_depth_frame().get_frame_number.return_value = 21
+        self.feed(frames(t, t+10, domain="system_time"), frames(t+30, domain="system_time"),
+                  frames(t+60, t+85, domain="system_time"), frames(250), good)
+        with self.camera as camera, self.assertLogs(source.log, "WARNING") as logs:
+            first, second = camera.read(), camera.read()
+        self.assertIn("system_time", logs.output[0])
+        self.assertEqual((first.timestamp_us, second.timestamp_us), (t*1000, (t+100)*1000))
+        self.assertEqual(self.rs.align.return_value.process.call_count, 2)
+
+    def test_device_clock_only_and_recovery_after_timeout(self):
         pair = frames(1.7e12, domain="global_time")
         pair.get_color_frame().supports_frame_metadata.return_value = False
         pair.get_depth_frame().supports_frame_metadata.return_value = False
@@ -117,7 +132,7 @@ class RealSenseTests(unittest.TestCase):
             frame.supports_frame_metadata.return_value = True
             frame.get_frame_metadata.return_value = -1
         self.feed(frames(1.7e12, domain="system_time"), pair, invalid)
-        with self.camera as camera:
+        with source.RealSenseSource(4, 3, require_device_clock=True) as camera:
             with self.assertRaisesRegex(TimeoutError, "device timestamps"):
                 camera.read()
             self.feed(frames(34))

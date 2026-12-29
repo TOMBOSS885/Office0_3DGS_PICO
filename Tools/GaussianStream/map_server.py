@@ -33,7 +33,7 @@ def open_camera(args, stack):
             from realsense_source import RealSenseSource
         width, height = args.shape or (640, 480)
         return stack.enter_context(RealSenseSource(width=width, height=height, fps=args.sensor_fps,
-                                                  serial=args.serial))
+                                                  serial=args.serial, require_device_clock=args.device_clock_only))
     if args.source == "upstream":
         if __package__:
             from .camera_relay import RemoteCamera
@@ -205,6 +205,7 @@ def main(argv=None):
     parser.add_argument("--rgbd-dir", type=Path)
     parser.add_argument("--tracking", choices=("dataset", "odometry"), help="Default: dataset for Office0, odometry for live RGB-D")
     parser.add_argument("--serial", help="optional RealSense serial")
+    parser.add_argument("--device-clock-only", action="store_true", help="USB: reject SDK system_time pairs")
     parser.add_argument("--sensor-fps", type=int, default=30)
     parser.add_argument("--camera-host", help="camera_relay.py host for upstream mode")
     parser.add_argument("--camera-port", type=int, default=47651)

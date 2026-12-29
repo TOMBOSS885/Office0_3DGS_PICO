@@ -100,6 +100,7 @@ def main():
     parser.add_argument("--bind", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=47651)
     parser.add_argument("--serial")
+    parser.add_argument("--device-clock-only", action="store_true", help="USB: reject SDK system_time pairs")
     parser.add_argument("--shape", nargs=2, type=int, default=(640,480))
     parser.add_argument("--fps", type=int, default=15)
     parser.add_argument("--rgbd-dir", help="use a Replica sequence for a hardware-free network demo")
@@ -115,7 +116,8 @@ def main():
                 from .realsense_source import RealSenseSource
             else:
                 from realsense_source import RealSenseSource
-            camera = stack.enter_context(RealSenseSource(*args.shape, fps=args.fps, serial=args.serial))
+            camera = stack.enter_context(RealSenseSource(*args.shape, fps=args.fps, serial=args.serial,
+                                                         require_device_clock=args.device_clock_only))
         c = camera.calibration
         # Capture is already paced by the device or playback clock. A second
         # same-rate clock would coalesce pairs even when the network is idle.
