@@ -1,0 +1,82 @@
+"""Spatial delta adapter for mappers that export only complete Gaussian arrays."""
+from __future__ import annotations
+
+import math
+import numpy as np
+
+if __package__:
+    from .gaussian_stream import Block, MapState, Tag, MAX_BLOCKS, UINT32_MAX
+else:
+    from gaussian_stream import Block, MapState, Tag, MAX_BLOCKS, UINT32_MAX
+
+
+class FullMapPublisher:
+    """One writer per new MapState. Call with complete maps on an export worker.
+
+    Cell width and origin stay fixed. Only live cell IDs are retained. The
+    previous blocks share immutable wire bytes with the server. No training
+    tensor, image history or per-point dictionary survives a publish.
+    """
+
+    def __init__(self, state: MapState, cell_metres=0.4):
+        if state.revision or not math.isfinite(cell_metres) or cell_metres <= 0:
+            raise ValueError("use a new session and positive finite cell width")
+        self.state = state
+        self._width = float(cell_metres)
+        self._cells = {}
+        self._next_id = self._revision = 0
+
+    def publish(self, centers, packed, *, source=None, tag=Tag.NORMAL) -> int:
+        """Accept pack_gaussians output. Unchanged exports keep the same revision."""
+        n = len(centers)
+        if not 0 < n <= self.state.max_points:
+            raise ValueError("empty or oversized Gaussian map")
+        if self.state.revision != self._revision:
+            raise ValueError("another writer changed this map")
+        c = np.asarray(centers, dtype="<f4")
+        p = np.asarray(packed, dtype="<f2")
+        if c.shape != (n, 4) or p.shape != (n, 36):
+            raise ValueError("expected pack_gaussians centers[n,4] and packed[n,36]")
+
+        # Tuple keys avoid collision-prone spatial hashes. The XYZ tie-break
+        # makes exported array reordering harmless for distinct centers.
+        xyz = c[:, :3]
+        grid = np.floor(xyz / self._width)
+        if not np.isfinite(grid).all():
+            raise ValueError("nonfinite Gaussian or cell address")
+        order = np.lexsort((*xyz.T, *grid.T))
+        grid = grid[order]
+        starts = np.r_[0, np.flatnonzero((grid[1:] != grid[:-1]).any(axis=1)) + 1]
+        if len(starts) > MAX_BLOCKS:
+            raise ValueError("too many live cells, start a new session with a larger cell width")
+
+        next_id = self._next_id
+        cells, changes = {}, []
+        for start, end in zip(starts, np.append(starts[1:], n)):
+            key = tuple(grid[start])
+            previous = self._cells.get(key)
+            rows = order[start:end]
+            if previous is None:
+                if next_id > UINT32_MAX:
+                    raise OverflowError("start a new session before block ID overflow")
+                block_id = next_id
+                next_id += 1
+            else:
+                block_id = previous.block_id
+            block = Block(block_id, c[rows], p[rows])
+            if previous is not None and block.encoded == previous.encoded:
+                cells[key] = previous
+            else:
+                cells[key] = block
+                changes.append(block)
+
+        removed = self._cells.keys() - cells.keys()
+        if not changes and not removed:
+            return self._revision
+        if not self._revision or len(changes) + len(removed) > MAX_BLOCKS:
+            rev = self.state.publish_snapshot(cells.values(), base_revision=self._revision, source=source)
+        else:
+            changes.extend(Block.delete(self._cells[k].block_id) for k in removed)
+            rev = self.state.publish_delta(changes, tag, base_revision=self._revision, source=source)
+        self._cells, self._next_id, self._revision = cells, next_id, rev
+        return rev

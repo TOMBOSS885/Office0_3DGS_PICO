@@ -170,6 +170,7 @@ def serve(args, stop):
         source = open_camera(args, stack) if args.source == "office0" else None
         state = MapState(source.placement if source else IDENTITY, max_points=args.max_points)
         server = stack.enter_context(StreamServer(state, args.bind, args.port, protocol=args.protocol,
+                                                  send_timeout=args.send_timeout,
                                                   announce_camera=not args.no_preview))
         print(f"READY {server.port}", flush=True)
         video = None
@@ -220,6 +221,8 @@ def main(argv=None):
     parser.add_argument("--port", type=int, default=47652)
     parser.add_argument("--protocol", choices=("gsp1","gsp2"), default="gsp2",
                         help="GSP2 lossless blocks and frame IDs, or GSP1 for legacy receivers")
+    parser.add_argument("--send-timeout", type=float, default=10.0,
+                        help="Maximum seconds per map packet, including initial snapshots")
     parser.add_argument("--preview-port", type=int, default=47653)
     parser.add_argument("--no-preview", action="store_true")
     parser.add_argument("--preview-fps", type=int, default=12)

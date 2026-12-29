@@ -294,12 +294,18 @@ class MapState:
         return self._session
 
     @property
+    def max_points(self):
+        return self._limit
+
+    @property
     def revision(self):
         with self._changed:
             return self._snapshot.revision if self._snapshot else 0
 
-    def publish_snapshot(self, blocks: Iterable[Block], *, source=None) -> int:
-        return self._publish(blocks, Kind.SNAPSHOT, Tag.NORMAL, None, source)
+    def publish_snapshot(self, blocks: Iterable[Block], *, source=None, base_revision=None) -> int:
+        if base_revision is not None:
+            base_revision = _integer(base_revision, 0, MAX_REVISION, "base_revision")
+        return self._publish(blocks, Kind.SNAPSHOT, Tag.NORMAL, base_revision, source)
 
     def publish_delta(self, blocks: Iterable[Block], tag: Tag = Tag.NORMAL,
                       *, base_revision: int | None = None, source=None) -> int:
