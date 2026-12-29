@@ -5,6 +5,7 @@ param(
     [string]$SessionLog,
     [string]$Adb,
     [int]$EditorId,
+    [switch]$MapOnly,
     [switch]$LibraryOnly
 )
 $ErrorActionPreference = 'Stop'
@@ -121,11 +122,12 @@ try {
         $writer=[IO.StreamWriter]::new($destination,$true,$utf8)
         $writer.AutoFlush=$true
     } catch { Write-Host '无法写入合并日志，Unity 会继续保留本机记录。' -ForegroundColor Yellow }
-    Write-RoomLine '===  PICO 4 Pro   /   3DGS  串流检查  ===' Cyan
+    if ($MapOnly) { Write-RoomLine '===  3DGS  地图发送与接收  ===' Cyan }
+    else { Write-RoomLine '===  PICO 4 Pro   /   3DGS  串流检查  ===' Cyan }
     Write-RoomLine "日志  $destination" DarkGray
     Write-RoomLine '绿 = 正常   黄 = 等待或需检查   青 = 事件   |   关闭本窗口不会停止 Unity' Cyan
     $hasAdb=$Adb -and (Test-Path -LiteralPath $Adb -PathType Leaf)
-    if (!$hasAdb) { Show-RoomChange 'USB' '缺少 Unity Android SDK 的 adb.exe，头显视频统计不可用' $false }
+    if (!$MapOnly -and !$hasAdb) { Show-RoomChange 'USB' '缺少 Unity Android SDK 的 adb.exe，头显视频统计不可用' $false }
     while (!$done -and !$parent.HasExited) {
         $now=$clock.ElapsedMilliseconds
         while ($null -ne ($line=$reader.ReadLine())) {
@@ -147,7 +149,7 @@ try {
         if ($now-$lastData -gt 12000) {
             Show-RoomChange '主机' '尚未收到新的 Unity 状态，可能在加载、暂停或等待 XR' $false
         } elseif ($previous.ContainsKey('主机')) { Show-RoomChange '主机' 'Unity 状态更新中' $true }
-        if ($now -ge $next -and !$probe) {
+        if (!$MapOnly -and $now -ge $next -and !$probe) {
             $next=$now+2500
             $pdc=Test-RoomService 'PICO Developer Center'
             $pss=(Test-RoomService 'PICO Streaming Service') -or (Test-RoomService 'ps_server')

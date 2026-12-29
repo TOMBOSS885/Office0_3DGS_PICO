@@ -21,7 +21,7 @@ internal static class SceneSpawn
         get {
             if(EditorApplication.isPlayingOrWillChangePlaymode || PrefabStageUtility.GetCurrentPrefabStage()!=null)return false;
 #if UNITY_EDITOR_WIN
-            if(LiveMapping.Enabled || LiveMapping.Active)return false;
+            if(!StaticGaussianSource.Selected(ActiveViewer()))return false;
 #endif
             return true;
         }
@@ -98,7 +98,15 @@ internal static class SceneSpawn
         nav.spawn.SetPositionAndRotation(pose.position,pose.rotation);
         nav.anchorAtSpawn=true;
         // Loading a new cloud can otherwise replace the chosen pose on Start and ResetView.
-        if(viewer.cloud!=viewer.stagedCloud)viewer.autoFrameNewFiles=false;
+        if(viewer.cloud!=viewer.stagedCloud){
+            viewer.autoFrameNewFiles=false;
+            if(viewer.TryGetComponent<StaticGaussianSource>(out var input)){
+                Undo.RecordObject(input,Label);
+                input.autoFrameNewFiles=false;
+                if(PrefabUtility.IsPartOfPrefabInstance(input))
+                    PrefabUtility.RecordPrefabInstancePropertyModifications(input);
+            }
+        }
         RoomSetup.PlaceAtSpawn(nav);
         foreach(var item in changed)
             if(PrefabUtility.IsPartOfPrefabInstance(item))PrefabUtility.RecordPrefabInstancePropertyModifications(item);

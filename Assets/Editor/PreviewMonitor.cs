@@ -67,8 +67,10 @@ internal static class PreviewMonitor
             Finish();
             var v=Object.FindFirstObjectByType<GaussianViewer>();
             var xr=UnityEditor.XR.Management.XRGeneralSettingsPerBuildTarget.XRGeneralSettingsForBuildTarget(BuildTargetGroup.Standalone);
-            if(!v || v.mobilePass || !xr || !xr.InitManagerOnStart || !xr.Manager ||
-               !xr.Manager.activeLoaders.ExistsLoader(LoaderName))return;
+            bool stream=LiveGaussianSource.Selected(v) && !UsbGazeCheck.Requested;
+            bool pico=!DesktopStreamPreview.Requested && xr && xr.InitManagerOnStart && xr.Manager && xr.Manager.activeLoaders.ExistsLoader(LoaderName);
+            if(!v || v.mobilePass || (!pico && !stream))return;
+            SessionState.SetBool(Key+"Desktop",!pico);
             try{
                 Directory.CreateDirectory(Folder);
                 using var process=System.Diagnostics.Process.GetCurrentProcess();
@@ -79,11 +81,11 @@ internal static class PreviewMonitor
                 SessionState.SetString(Last,file);
                 Attach();
                 Write("INFO","[启动] Unity "+Application.unityVersion+"   "+SystemInfo.graphicsDeviceType+"   "+SystemInfo.graphicsDeviceName);
-                Write("INFO","[请求] "+(UsbGazeCheck.Requested?"标靶诊断":UsbGazeSource.Enabled?"USB 眼动 + 手柄":"原版输入 + 手柄")+"   等待 PICO Live Preview");
-                if(LiveMapping.Enabled && !UsbGazeCheck.Requested)Write("INFO","[实时建图] "+LiveMapping.Dataset+"   /   等待首个实时版本");
+                if(pico)Write("INFO","[请求] "+(UsbGazeCheck.Requested?"标靶诊断":UsbGazeSource.Enabled?"USB 眼动 + 手柄":"原版输入 + 手柄")+"   等待 PICO Live Preview");
+                if(stream)Write("INFO","[地图] "+(v.GetComponent<LiveGaussianSource>().source==LiveGaussianSource.Source.LocalSimulation?"本机模拟发送 + TCP 接收":"TCP 接收外部地图"));
                 else if(!v.cloud)Write("WAIT","[模型] 未指定 Gaussian Cloud，请选择 PLY 文件");
                 if(AutoOpen){
-                    OpenConsole(file);
+                    OpenConsole(file,!pico);
                     SessionState.SetBool(Key+"Show",true);
                 }
                 Debug.Log("LIVE_LOG "+file);
@@ -129,7 +131,7 @@ internal static class PreviewMonitor
         Write("WAIT","[启动取消] 未进入播放，请查看 Unity Console 中的启动提示");
         PreviewCheck.CancelPending();
         UsbGazeCheck.CancelPending();
-        LiveMapping.AutoCheck=false;
+        DesktopStreamPreview.Cancel();
         Finish();
     }
     static void Detach(){
@@ -197,6 +199,10 @@ internal static class PreviewMonitor
         if(!viewer)viewer=Object.FindFirstObjectByType<GaussianViewer>();
         if(!navigation)navigation=Object.FindFirstObjectByType<RoomNavigation>();
         if(!camera)camera=Camera.main;
+        if(SessionState.GetBool(Key+"Desktop",false)){
+            if(viewer && viewer.IsLive)State("电脑渲染",$"版本 {viewer.LiveFrame}   可见 {viewer.VisibleCount:N0}",viewer.VisibleCount>0,periodic);
+            return;
+        }
         var loader=XRGeneralSettings.Instance?.Manager?.activeLoader;
         bool loaded=loader && loader.GetType().FullName==LoaderName;
         bool display=loaded && loader.GetLoadedSubsystem<XRDisplaySubsystem>()?.running==true;
@@ -241,7 +247,7 @@ internal static class PreviewMonitor
                 viewer.pointInteraction && (viewer.usesEyeGaze || !viewer.requireTrackedEyes),periodic);
             bool sink=viewer.pointReceiver && viewer.pointReceiver.isActiveAndEnabled && viewer.pointReceiver is IScenePointSink;
             State("发送接口",sink?"已绑定本地接收组件，外部服务状态未知":viewer.pointReceiver?"接收组件未启用或类型不符":"未绑定接收组件，默认仅本地选点",!viewer.pointReceiver||sink);
-        }else if(!UsbGazeCheck.Requested)State("3DGS",LiveMapping.Active?"等待建图首帧":"没有可用模型",false);
+        }else if(!UsbGazeCheck.Requested)State("3DGS",LiveGaussianSource.Selected(viewer)?"等待地图首版":"没有可用模型",false);
         if(periodic && PreviewMemory.Read(out var commit,out var ram))
             Write(PreviewMemory.Enough(commit,ram,512UL<<20)?"INFO":"WAIT",$"[内存] 剩余提交 {commit>>20} MiB   可用 RAM {ram>>20} MiB");
     }
@@ -265,8 +271,9 @@ internal static class PreviewMonitor
             return;
         }
         if(!line.StartsWith("LIVE_",StringComparison.Ordinal) || line.Length>480)return;
-        if(line.StartsWith("LIVE_MAPVR ")){
-            Write(line.Contains("error=")||line.Contains("safety=")||line.Contains("waitingForDraw=")||line.Contains("checkEnd=False")?"WAIT":"INFO","[实时建图] "+line.Substring(11));
+        if(line.StartsWith("LIVE_TX ") || line.StartsWith("LIVE_RX ")){
+            string label=line.StartsWith("LIVE_TX ")?"[地图发送] ":"[地图接收] ";
+            Write(line.Contains("error=")||line.Contains("safety=")||line.Contains("stderr ")?"WAIT":"INFO",label+line.Substring(8));
         }else if(line.StartsWith("LIVE_MEMORY ")){
             Write("INFO",$"[内存] 请求回收空闲导入进程   提交余量 {Value(line,"before")} → {Value(line,"after")} MiB   已恢复配置 {Value(line,"workersRestored")}");
         }else if(line.StartsWith("LIVE_XR ")){
@@ -325,12 +332,13 @@ internal static class PreviewMonitor
     static extern bool CreateProcessW(string exe,StringBuilder args,IntPtr processAttrs,IntPtr threadAttrs,bool inherit,
         int flags,IntPtr environment,string cwd,ref Startup si,out ProcessHandles handles);
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
-    static void OpenConsole(string file){
+    static void OpenConsole(string file,bool desktop){
         string script=Path.Combine(Root,"Tools","LivePreview","PicoMonitor.ps1");
         string exe=Path.Combine(Environment.SystemDirectory,"WindowsPowerShell","v1.0","powershell.exe");
         if(!File.Exists(script)||!File.Exists(exe))throw new FileNotFoundException("找不到 PicoMonitor.ps1 或 Windows PowerShell。");
         using var current=System.Diagnostics.Process.GetCurrentProcess();
         var args=new StringBuilder($"\"{exe}\" -NoLogo -NoProfile -NonInteractive -File \"{script}\" -SessionLog \"{file}\" -Adb \"{UsbGazeSource.AdbPath}\" -EditorId {current.Id}");
+        if(desktop)args.Append(" -MapOnly");
         var si=new Startup{cb=Marshal.SizeOf<Startup>(),flags=1,show=0}; // STARTF_USESHOWWINDOW, SW_HIDE
         if(!CreateProcessW(exe,args,IntPtr.Zero,IntPtr.Zero,false,0x10,IntPtr.Zero,Root,ref si,out var handles))
             throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());

@@ -25,7 +25,7 @@ public sealed class CloudDrop : AssetPostprocessor
         if(n!=1)return;
         EditorApplication.delayCall+=()=>{
             var v=UnityEngine.Object.FindObjectsByType<GaussianViewer>(FindObjectsSortMode.None);
-            if(v.Length!=1||!v[0].autoLoadSingleImport||EditorApplication.isCompiling)return;
+            if(v.Length!=1||!StaticGaussianSource.Selected(v[0])||!v[0].autoLoadSingleImport||EditorApplication.isCompiling)return;
             var data=AssetDatabase.LoadAssetAtPath<GaussianCloud>(added);
             if(data && v[0].cloud!=data && v[0].stagedCloud!=data)RoomSetup.Use(data);
         };

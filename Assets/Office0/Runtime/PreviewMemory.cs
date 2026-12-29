@@ -61,8 +61,14 @@ namespace RoomXR
             if(state==PlayModeStateChange.EnteredEditMode){stopping=false;return;}
             if(state!=PlayModeStateChange.ExitingEditMode)return;
             var viewer=UnityEngine.Object.FindFirstObjectByType<GaussianViewer>();
-            bool live=LiveMapping.Enabled && !UsbGazeCheck.Requested;
-            if(!viewer || (!viewer.cloud && !live))return;
+            bool live=LiveGaussianSource.Selected(viewer) && !UsbGazeCheck.Requested;
+            if(!viewer)return;
+            if(!live && !StaticGaussianSource.Selected(viewer) && !UsbGazeCheck.Requested){
+                Debug.LogWarning("请勾选一个地图输入组件。");
+                EditorApplication.isPlaying=false;
+                return;
+            }
+            if(!viewer.cloud && !live)return;
             long bytes=live?1L<<29:(long)viewer.cloud.Count*(viewer.cloud.Words*4+16);
             viewer.ReleaseEditView();
             // Before a large preview, let Unity retire idle import workers

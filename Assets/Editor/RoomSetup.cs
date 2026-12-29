@@ -16,66 +16,74 @@ using Object=UnityEngine.Object;
 [CustomEditor(typeof(GaussianViewer))]
 public class GaussianInspector : Editor
 {
-    public override void OnInspectorGUI(){
-        var v=(GaussianViewer)target;
-#if UNITY_EDITOR_WIN
-        if(!Application.isBatchMode){
-            LiveMapMenu.Draw(v);
-            if(!LiveMapping.Enabled)SceneSpawn.DrawInspector(v);
-            UsbGazeMenu.Draw(v);
-            if(v.IsLive)return;
-        }
-#else
-        SceneSpawn.DrawInspector(v);
-#endif
-        EditorGUILayout.HelpBox("选择一个 3DGS PLY，或将 Project 中的 PLY 拖入 Cloud。可在 Play 模式下预览。",MessageType.Info);
-        if(GUILayout.Button("选择 PLY 文件…",GUILayout.Height(32)))RoomSetup.ChooseFile();
-        using(new EditorGUILayout.HorizontalScope()){
-            if(GUILayout.Button("完整取景  F"))RoomSetup.Focus(v);
-            if(GUILayout.Button("回到出生点  R"))RoomSetup.Home(v);
-        }
-        var previous=v.cloud;
-        DrawDefaultInspector();
-        if(v.cloud!=previous&&v.cloud)RoomSetup.Use(v.cloud);
-#if UNITY_EDITOR_WIN
-        if(!Application.isBatchMode){
-            var xr=UnityEditor.XR.Management.XRGeneralSettingsPerBuildTarget.XRGeneralSettingsForBuildTarget(BuildTargetGroup.Standalone);
-            var loaders=xr?.Manager?.activeLoaders;
-            bool ready=xr && xr.InitManagerOnStart && loaders!=null && loaders.Count==1 && loaders[0] &&
-                       loaders[0].GetType().FullName=="Unity.XR.PICO.LivePreview.PXR_PTLoader";
-            if(!ready)
-                EditorGUILayout.HelpBox("串流需要在 XR Plug-in Management 的 PC 选项卡启用 Initialize XR on Startup 和 PICO Live Preview。",MessageType.Warning);
-            else if(SystemInfo.graphicsDeviceType!=GraphicsDeviceType.Direct3D11)
-                EditorGUILayout.HelpBox("请将 Windows 图形接口设为 Direct3D11 并重启 Unity。",MessageType.Warning);
-            else if(!Application.isPlaying)
-                EditorGUILayout.HelpBox("唤醒头显，确认 PICO Developer Center 已连接，点击顶部 ▶ 串流当前场景。参数在下次播放时生效。",MessageType.Info);
-            else if(v.previewPass)
-                EditorGUILayout.HelpBox("PICO Live Preview · "+SystemInfo.graphicsDeviceName+
-                    (v.previewMirror?" · 左眼镜像":" · 已关闭电脑镜像，Game 窗口可能为黑色")+"。请在 PICO Developer Center 确认接收状态。",MessageType.Info);
-            if(v.lodActive)
-                EditorGUILayout.HelpBox($"动态 LOD · {(v.usesEyeGaze?"眼动注视点":"头部朝向中心")} · 半角 {v.focusDegrees:0.##}° · 中心 {v.FocusCount:N0} / 可见 {v.VisibleCount:N0} · 外围调节强度 {v.lodPressure:P0}",MessageType.Info);
-            else if(v.cloud && (!Application.isPlaying || v.previewPass) && !v.fastPreview){
-                if(v.previewOpacity<=0)
-                    EditorGUILayout.HelpBox("Preview Opacity 为 0，串流使用原画，动态 LOD 和中心半角不生效。大模型可能掉帧。",MessageType.Info);
-                else if(v.cloud.Count<500000)
-                    EditorGUILayout.HelpBox("模型少于 50 万个高斯，串流保留全视野细节，中心半角仅在动态 LOD 启用时生效。",MessageType.Info);
-            }
-            if(v.pointInteraction){
-                if(v.eyeSource && !(v.eyeSource is IPreviewEyeSource))
-                    EditorGUILayout.HelpBox("Eye Source 需要实现 IPreviewEyeSource。",MessageType.Warning);
-                if(v.pointReceiver && !(v.pointReceiver is IScenePointSink))
-                    EditorGUILayout.HelpBox("Point Receiver 需要实现 IScenePointSink。",MessageType.Warning);
-                EditorGUILayout.HelpBox("侧握加同侧摇杆可微调射线。无手柄时可在 Game 中按空格选点。",MessageType.Info);
-                if(v.previewPass){
-                    string source=v.usesEyeGaze?"眼动":v.allowHeadPointer&&!v.requireTrackedEyes?"头部朝向":"等待眼动";
-                    EditorGUILayout.LabelField("当前指向",source);
-                }
+    bool rendering, headset;
+
+    public override void OnInspectorGUI()
+    {
+        var viewer = (GaussianViewer)target;
+        if (!Application.isPlaying && (!viewer.GetComponent<StaticGaussianSource>() || !viewer.GetComponent<LiveGaussianSource>()))
+        {
+            if (GUILayout.Button("为旧场景添加独立的输入组件"))
+            {
+                GaussianSources.InstallOn(viewer);
+                GUIUtility.ExitGUI();
             }
         }
+        rendering = EditorGUILayout.Foldout(rendering, "渲染与画质", true);
+        if (rendering)
+        {
+            serializedObject.Update();
+            DrawPropertiesExcluding(serializedObject, "m_Script", "cloud", "stagedCloud", "exampleAlignment",
+                "axis", "autoFrameNewFiles", "autoLoadSingleImport", "drawInSceneView");
+            serializedObject.ApplyModifiedProperties();
+        }
+#if UNITY_EDITOR_WIN
+        headset = EditorGUILayout.Foldout(headset, "PICO 串流与交互", true);
+        if (!headset || Application.isBatchMode) return;
+        UsbGazeMenu.Draw(viewer);
+        DrawPreviewInfo(viewer);
 #endif
-        if(v.cloud)EditorGUILayout.HelpBox($"{v.cloud.Count:N0} 个高斯 · SH {v.cloud.Degree} 阶 · 局部尺寸 {v.cloud.Bounds.size:F2}",MessageType.None);
     }
+
+#if UNITY_EDITOR_WIN
+    static void DrawPreviewInfo(GaussianViewer v)
+    {
+        var xr=UnityEditor.XR.Management.XRGeneralSettingsPerBuildTarget.XRGeneralSettingsForBuildTarget(BuildTargetGroup.Standalone);
+        var loaders=xr?.Manager?.activeLoaders;
+        bool ready=xr && xr.InitManagerOnStart && loaders!=null && loaders.Count==1 && loaders[0] &&
+                   loaders[0].GetType().FullName=="Unity.XR.PICO.LivePreview.PXR_PTLoader";
+        if(!ready)
+            EditorGUILayout.HelpBox("串流需要在 XR Plug-in Management 的 PC 选项卡启用 Initialize XR on Startup 和 PICO Live Preview。",MessageType.Warning);
+        else if(SystemInfo.graphicsDeviceType!=GraphicsDeviceType.Direct3D11)
+            EditorGUILayout.HelpBox("请将 Windows 图形接口设为 Direct3D11 并重启 Unity。",MessageType.Warning);
+        else if(!Application.isPlaying)
+            EditorGUILayout.HelpBox("唤醒头显，确认 PICO Developer Center 已连接，点击顶部 ▶ 串流当前场景。参数在下次播放时生效。",MessageType.Info);
+        else if(v.previewPass)
+            EditorGUILayout.HelpBox("PICO Live Preview · "+SystemInfo.graphicsDeviceName+
+                (v.previewMirror?" · 左眼镜像":" · 已关闭电脑镜像，Game 窗口可能为黑色")+"。请在 PICO Developer Center 确认接收状态。",MessageType.Info);
+        if(v.lodActive)
+            EditorGUILayout.HelpBox($"动态 LOD · {(v.usesEyeGaze?"眼动注视点":"头部朝向中心")} · 半角 {v.focusDegrees:0.##}° · 中心 {v.FocusCount:N0} / 可见 {v.VisibleCount:N0} · 外围调节强度 {v.lodPressure:P0}",MessageType.Info);
+        else if(v.cloud && (!Application.isPlaying || v.previewPass) && !v.fastPreview){
+            if(v.previewOpacity<=0)
+                EditorGUILayout.HelpBox("Preview Opacity 为 0，串流使用原画，动态 LOD 和中心半角不生效。大模型可能掉帧。",MessageType.Info);
+            else if(v.cloud.Count<500000)
+                EditorGUILayout.HelpBox("模型少于 50 万个高斯，串流保留全视野细节，中心半角仅在动态 LOD 启用时生效。",MessageType.Info);
+        }
+        if(v.pointInteraction){
+            if(v.eyeSource && !(v.eyeSource is IPreviewEyeSource))
+                EditorGUILayout.HelpBox("Eye Source 需要实现 IPreviewEyeSource。",MessageType.Warning);
+            if(v.pointReceiver && !(v.pointReceiver is IScenePointSink))
+                EditorGUILayout.HelpBox("Point Receiver 需要实现 IScenePointSink。",MessageType.Warning);
+            EditorGUILayout.HelpBox("侧握加同侧摇杆可微调射线。无手柄时可在 Game 中按空格选点。",MessageType.Info);
+            if(v.previewPass){
+                string source=v.usesEyeGaze?"眼动":v.allowHeadPointer&&!v.requireTrackedEyes?"头部朝向":"等待眼动";
+                EditorGUILayout.LabelField("当前指向",source);
+            }
+        }
+    }
+#endif
 }
+
 public static class RoomSetup
 {
     public const string ScenePath="Assets/Scenes/GaussianRoom.unity";
@@ -102,7 +110,7 @@ public static class RoomSetup
     [MenuItem("3DGS/选择 PLY 文件并加载...")]
     public static void ChooseFile(){
 #if UNITY_EDITOR_WIN
-        if(LiveMapping.Active){Debug.LogWarning("请先退出实时建图再加载 PLY。");return;}
+        if(!StaticGaussianSource.Selected(Active())){Debug.LogWarning("请先勾选静态 PLY 加载。");return;}
 #endif
         string path=EditorUtility.OpenFilePanel("打开一个 3DGS PLY","","ply");
         if(string.IsNullOrEmpty(path))return;
@@ -116,7 +124,9 @@ public static class RoomSetup
             }
             if(EditorApplication.isPlaying){
                 var v=Active();if(!v)throw new Exception("请先打开 GaussianRoom 场景。");
-                v.OpenFile(path);return;
+                var file=v.GetComponent<StaticGaussianSource>();
+                if(!file)file=v.gameObject.AddComponent<StaticGaussianSource>();
+                file.OpenFile(path);return;
             }
             if(external){
                 inside=AssetDatabase.GenerateUniqueAssetPath(candidate);
@@ -136,7 +146,7 @@ public static class RoomSetup
     static void Selected()=>Use(Selection.activeObject as GaussianCloud);
     public static void Use(GaussianCloud cloud){
 #if UNITY_EDITOR_WIN
-        if(LiveMapping.Active){Debug.LogWarning("请先退出实时建图再切换 PLY。");return;}
+        if(!StaticGaussianSource.Selected(Active())){Debug.LogWarning("请先勾选静态 PLY 加载。");return;}
 #endif
         if(!cloud)return;
         var v=Active();
@@ -144,10 +154,10 @@ public static class RoomSetup
         var walk=Object.FindFirstObjectByType<RoomNavigation>();
         if(!Application.isPlaying){
             Undo.RecordObject(v,"Load Gaussian PLY");
+            if(v.TryGetComponent<StaticGaussianSource>(out var input))Undo.RecordObject(input,"Load Gaussian PLY");
             if(walk)Undo.RecordObjects(new Object[]{walk.transform,walk.head.transform,walk.head},"Frame Gaussian PLY");
         }
-        bool frame=v.autoFrameNewFiles && cloud!=v.stagedCloud;
-        v.Load(cloud,frame);
+        bool frame=StaticGaussianSource.UseAsset(v,cloud);
         if(!frame&&v.stagedCloud==cloud)Home(v);
         if(!Application.isPlaying){EditorUtility.SetDirty(v);EditorSceneManager.MarkSceneDirty(v.gameObject.scene);}
         Selection.activeGameObject=v.gameObject;
@@ -157,7 +167,7 @@ public static class RoomSetup
     [MenuItem("3DGS/对齐到室内相机")]
     public static void AlignRoom(){
         var v=Active();
-        if(!v || !v.cloud || !Camera.main)return;
+        if(!v || !StaticGaussianSource.Selected(v) || !v.cloud || !Camera.main)return;
         if(!v.stagedCloud || v.cloud!=v.stagedCloud){
             EditorUtility.DisplayDialog("3DGS","此场景未绑定当前模型的室内视点。请打开对应模型的场景。","确定");
             return;
@@ -255,6 +265,7 @@ public static class RoomSetup
         v.exampleAlignment.SetPositionAndRotation(preset.translation,Quaternion.LookRotation(preset.forward,preset.up));
         spawn.SetPositionAndRotation(preset.eye,Quaternion.LookRotation(preset.look,Vector3.up));
         walk.roomLimits=new Bounds(preset.limitCenter,preset.limitSize);
+        GaussianSources.InstallOn(v);
         Home(v);
         if(!EditorSceneManager.SaveScene(scene,ScenePath))throw new Exception("Cannot save scene");
         EditorBuildSettings.scenes=new[]{new EditorBuildSettingsScene(ScenePath,true)};

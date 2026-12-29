@@ -1,0 +1,223 @@
+#if UNITY_EDITOR_WIN
+using System;
+using System.IO;
+using UnityEngine;
+using Stopwatch = System.Diagnostics.Stopwatch;
+
+namespace RoomXR
+{
+    // One session per Play. Networking never touches Unity objects. Only a
+    // complete CPU view can enter staging and only a ready GPU view is published.
+    internal sealed class GaussianStreamSession : IDisposable
+    {
+        readonly GaussianViewer viewer;
+        readonly Camera camera;
+        readonly RoomNavigation nav;
+        readonly bool requireStereo;
+        StreamRig rig;
+        StreamLog log;
+        OfficeSimulation simulation;
+        GaussianReceiver receiver;
+        GaussianFrame pending;
+        MapPlacement placement;
+        int limit, applied, drawn, superseded;
+        double readyAt, uploadAt, resumeAt, lastTick;
+        bool disposed, waitingForView;
+        bool catchUp;
+        long uploaded, full;
+        static double Now => Stopwatch.GetTimestamp() * (1000.0 / Stopwatch.Frequency);
+
+        public string Folder => log?.Folder;
+        public int DisplayedTag { get; private set; }
+        public int DrawnVersion { get; private set; }
+        public bool Paused { get; private set; }
+        public bool Finished { get; private set; }
+        public string Error { get; private set; }
+        public string Status
+        {
+            get
+            {
+                if (Error != null) return Error;
+                if (Finished) return $"已绘制最终版 v{DrawnVersion}，可继续探索";
+                if (waitingForView) return "最终版已加载，等待相机看到地图。按 A 或 R 复位。";
+                if (receiver == null) return "正在启动本机模拟发送端";
+                string state = Paused ? "暂停显示，后台继续接收" : receiver.Status;
+                return $"{state}    接收 v{receiver.Revision}    显示 v{DrawnVersion}    合并 {receiver.Coalesced + superseded}";
+            }
+        }
+
+        public GaussianStreamSession(GaussianViewer viewer, Camera camera, RoomNavigation nav, bool stereo)
+        {
+            this.viewer = viewer;
+            this.camera = camera;
+            this.nav = nav;
+            requireStereo = stereo;
+        }
+
+        public void Connect(LiveGaussianSource input)
+        {
+            string root = Path.GetDirectoryName(Application.dataPath);
+            bool local = input.source == LiveGaussianSource.Source.LocalSimulation;
+            log = new StreamLog(root, local);
+            log.Receive($"启动 source={input.source} stereo={requireStereo} logs={Folder}");
+            log.FlushConsole();
+            if (!PreviewMemory.Check("实时地图", 1L << 30))
+                throw new InvalidOperationException("系统可用内存不足");
+            if (input.maxPoints < 1 || input.maxPoints > 4000000)
+                throw new ArgumentOutOfRangeException(nameof(input.maxPoints), "点数上限应在 1 至 400 万之间");
+            limit = input.maxPoints;
+            viewer.BeginLive(camera);
+            rig = new StreamRig(nav, camera);
+            Camera.onPostRender += PostRender;
+            if (local)
+                simulation = new OfficeSimulation(root, LiveGaussianSource.Python, input.simulationPly,
+                    input.simulationPose, Math.Max(50, input.intervalMs), log.Send);
+            else ConnectReceiver(input.host.Trim(), input.port);
+        }
+
+        void ConnectReceiver(string host, int port)
+        {
+            if (string.IsNullOrEmpty(host) || port < 1 || port > 65535)
+                throw new ArgumentException("请填写有效的发送端地址和端口");
+            log.Receive($"连接 {host}:{port} limit={limit}");
+            receiver = new GaussianReceiver(host, port, limit, CanAllocate, log.Receive);
+        }
+
+        static bool CanAllocate(long bytes) =>
+            PreviewMemory.Read(out var commit, out var ram) && PreviewMemory.Enough(commit, ram, (ulong)bytes + (256UL << 20));
+
+        public void TogglePause()
+        {
+            if (Finished || Error != null) return;
+            Paused = !Paused;
+            if (!Paused) { catchUp = true; resumeAt = Now; }
+            log.Receive(Paused ? "暂停应用，继续合并增量" : "恢复应用");
+        }
+
+        public void Tick()
+        {
+            if (disposed) return;
+            log.FlushConsole();
+            if (Finished || Error != null) return;
+            try
+            {
+                simulation?.Check();
+                if (receiver == null)
+                {
+                    if (simulation.Port > 0) ConnectReceiver("127.0.0.1", simulation.Port);
+                    return;
+                }
+                if (receiver.Error != null) throw new IOException(receiver.Error);
+                if (receiver.Complete) simulation?.RequestStop();
+                if (Paused) return;
+                double now = Now;
+                if (lastTick > 0 && now - lastTick > 250) catchUp = true;
+                lastTick = now;
+                bool changed = pending != null && pending.Session != receiver.Session;
+                bool newer = pending != null && pending.Revision < receiver.Revision;
+                if (pending == null || changed || (newer && (catchUp || receiver.Complete)))
+                {
+                    var next = receiver.Take();
+                    if (next != null)
+                    {
+                        if (pending != null) { receiver.Recycle(pending); superseded++; }
+                        catchUp = false;
+                        pending = next;
+                        uploadAt = now;
+                        if (viewer.LiveId != next.Session)
+                        {
+                            placement = new MapPlacement(next.Pose);
+                            if (viewer.LiveFrame == 0) rig.Place(placement.Spawn);
+                        }
+                        viewer.StageLive(next, placement.ToWorld);
+                    }
+                }
+                if (pending != null && pending.Session == receiver.Session)
+                {
+                    bool newMap = viewer.LiveId.Length > 0 && pending.Session != viewer.LiveId;
+                    if (viewer.PumpLive(pending, camera))
+                    {
+                        if (newMap) { rig.Place(placement.Spawn); DrawnVersion = 0; }
+                        DisplayedTag = pending.Tag;
+                        readyAt = pending.ReadyMs;
+                        applied++;
+                        uploaded += viewer.UploadedPoints;
+                        full += pending.Count;
+                        log.Receive(FormattableString.Invariant($"apply={pending.Revision} tag={pending.Tag} count={pending.Count} gpuPoints={viewer.UploadedPoints} uploadMs={Now-uploadAt:F1}"));
+                        receiver.Recycle(pending);
+                        pending = null;
+                    }
+                }
+                if (receiver.Complete && pending == null && viewer.LiveId == receiver.Session &&
+                    viewer.LiveFrame == receiver.Revision)
+                {
+                    if (DrawnVersion != receiver.Revision)
+                    {
+                        if (!waitingForView && now - readyAt > 2000)
+                        {
+                            waitingForView = true;
+                            log.Receive($"waitingForDraw={viewer.LiveFrame} visible={viewer.VisibleCount}");
+                        }
+                        return;
+                    }
+                    Finished = true;
+                    ReleaseInput("complete");
+                    viewer.ReleaseLiveBuffers();
+                }
+            }
+            catch (Exception e)
+            {
+                Error = e.Message;
+                log.Receive("error=" + Error);
+                Debug.LogWarning("实时地图已停止，保留上一完整版本。" + Error);
+                ReleaseInput("error");
+                viewer.ReleaseLiveBuffers();
+            }
+        }
+
+        void PostRender(Camera target)
+        {
+            if (disposed || Finished || Error != null || target != camera ||
+                (requireStereo && !target.stereoEnabled) || !viewer.WasSubmitted(Time.frameCount) ||
+                DrawnVersion == viewer.LiveFrame) return;
+            DrawnVersion = viewer.LiveFrame;
+            drawn++;
+            double now = Now;
+            log.Receive(FormattableString.Invariant($"drawn={DrawnVersion} visible={viewer.VisibleCount} stereo={target.stereoEnabled} readyToDrawMs={now-readyAt:F1}"));
+            if (resumeAt > 0)
+            {
+                log.Receive(FormattableString.Invariant($"resumeMs={now-resumeAt:F1}"));
+                resumeAt = 0;
+            }
+        }
+
+        void ReleaseInput(string reason)
+        {
+            if (receiver != null)
+            {
+                receiver.Dispose();
+                log.Receive($"end={reason} received={receiver.Received} revision={receiver.Revision} bytes={receiver.Bytes} merged={receiver.Coalesced} superseded={superseded} applied={applied} rendered={drawn} lastDrawn={DrawnVersion} gpuPoints={uploaded} fullPoints={full}");
+                receiver = null;
+            }
+            pending = null;
+            if (reason != "complete")
+            {
+                simulation?.Dispose();
+                simulation = null;
+            }
+            log?.FlushConsole(128);
+        }
+
+        public void Dispose()
+        {
+            if (disposed) return;
+            disposed = true;
+            Camera.onPostRender -= PostRender;
+            ReleaseInput("stop");
+            rig?.Dispose();
+            if (viewer) viewer.EndLive();
+            log?.Dispose();
+        }
+    }
+}
+#endif

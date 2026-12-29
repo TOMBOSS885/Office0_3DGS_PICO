@@ -122,7 +122,7 @@ namespace RoomXR
 #endif
         public int VisibleCount { get; private set; }
         public string Status { get; private set; }="Waiting for PLY";
-        GaussianCloud bound,owned;
+        GaussianCloud bound;
         Material mat;
         GraphicsBuffer centers,packed,quadIndices;
         NativeArray<float4> xyz;
@@ -175,21 +175,11 @@ namespace RoomXR
                 return r;
             }
         }
-        public void OpenFile(string path){
-#if UNITY_EDITOR_WIN
-            if(IsLive)throw new InvalidOperationException("请先退出实时建图再加载静态文件。");
-#endif
-            var data=GaussianPly.Load(path);
-            if(owned)DisposeOwned(owned);
-            owned=data;
-            Load(data,autoFrameNewFiles);
-        }
         public void Load(GaussianCloud data,bool frame){
 #if UNITY_EDITOR_WIN
-            if(IsLive)throw new InvalidOperationException("请先退出实时建图再加载静态文件。");
+            if(IsLive)throw new InvalidOperationException("请先切回静态 PLY 再加载文件。");
 #endif
             cloud=data; Release();
-            if(owned && data!=owned){DisposeOwned(owned);owned=null;}
             if(frame && cloud)Frame();
         }
         public void Frame(){
@@ -203,7 +193,6 @@ namespace RoomXR
 #endif
         }
         void OnDisable(){Camera.onPreCull-=BeforeCamera;Release();}
-        void OnDestroy(){if(owned)DisposeOwned(owned);}
         static void DisposeOwned(UnityEngine.Object o){
             if(Application.isPlaying)Destroy(o);else DestroyImmediate(o);
         }
@@ -342,6 +331,9 @@ namespace RoomXR
             bool scene=cam.cameraType==CameraType.SceneView;
             if(!isActiveAndEnabled || (!scene && cam.cameraType!=CameraType.Game) || (scene&&!drawInSceneView))return;
             if((cam.cullingMask&(1<<gameObject.layer))==0)return;
+#if UNITY_EDITOR_WIN
+            if(!IsLive && !StaticGaussianSource.Selected(this))return;
+#endif
             if(!cloud){if(bound)Release();return;}
 #if UNITY_EDITOR_WIN
             if(UnityEditor.EditorApplication.timeSinceStartup<retryBindAt || !PreviewMemory.CanRender(this))return;
@@ -444,7 +436,7 @@ namespace RoomXR
             else Graphics.RenderPrimitives(rp,MeshTopology.Triangles,view.count*6,1);
 #if UNITY_EDITOR_WIN
             // Only acknowledge the intended camera, after the draw call returned.
-            if(IsLive && cam==liveCamera)liveFlow.Submit(Time.frameCount,LiveFrame,view.count);
+            if(IsLive && cam==liveCamera)liveSubmittedAt=Time.frameCount;
 #endif
         }
         void OnDrawGizmosSelected(){if(cloud){Gizmos.color=new Color(.2f,.9f,.8f,.55f);Gizmos.DrawWireCube(SceneBounds.center,SceneBounds.size);}}

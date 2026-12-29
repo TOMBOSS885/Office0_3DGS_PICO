@@ -57,7 +57,7 @@ static class UsbGazeMenu
                 else if(!viewer.previewPass){
                     EditorGUILayout.HelpBox("在头显中启动 PicoFacialBridge（仅 USB、独立视线）。PDC 已连接后，按 Unity 顶部 ▶ 进入房间。",MessageType.Info);
                     using(new EditorGUI.DisabledScope(!CanTest())){
-                        if(!LiveMapping.Enabled && GUILayout.Button("当前房间 · 限时串流 30 秒"))PreviewCheck.Start();
+                        if(StaticGaussianSource.Selected(viewer) && GUILayout.Button("当前房间 · 限时串流 30 秒"))PreviewCheck.Start();
                         diagnostics=EditorGUILayout.Foldout(diagnostics,"可选诊断",true);
                         if(diagnostics){
                             if(GUILayout.Button("九点跟随 · 不绘制模型"))CheckEyes();
@@ -81,7 +81,7 @@ static class UsbGazeMenu
                 EditorGUILayout.HelpBox("未收到有效视线。扳机可用，B / Y 不会自动改用头向。",MessageType.Warning);
             if(viewer.previewPass && viewer.LastPoint is ScenePoint p){
                 EditorGUILayout.LabelField("最近确认 · "+p.Source,p.WorldPosition.ToString("F3"));
-                EditorGUILayout.LabelField("原始 PLY",p.ModelPosition.ToString("F3"));
+                EditorGUILayout.LabelField(viewer.IsLive?"地图坐标":"原始 PLY",p.ModelPosition.ToString("F3"));
             }
             if(viewer.previewPass)EditorGUILayout.LabelField("发送接口",viewer.pointReceiver?"已绑定本地接收组件":"未绑定接收组件");
         }

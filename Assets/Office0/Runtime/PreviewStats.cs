@@ -190,11 +190,11 @@ namespace RoomXR
             var camera=Camera.main;
             if(!camera || camera.TryGetComponent<PreviewStats>(out _))return;
             var viewer=FindFirstObjectByType<GaussianViewer>();
-            bool live=LiveMapping.Enabled && !UsbGazeCheck.Requested;
+            bool live=LiveGaussianSource.Selected(viewer) && !UsbGazeCheck.Requested;
             if(!viewer || (!viewer.cloud && !live) || viewer.mobilePass)return;
             var loader=XRGeneralSettings.Instance?.Manager?.activeLoader;
             bool pico=loader && loader.GetType().FullName=="Unity.XR.PICO.LivePreview.PXR_PTLoader";
-            if(!pico && !live)return;
+            if(!pico)return;
             if(UsbGazeCheck.Requested){
                 viewer.enabled=false;
                 var nav=FindFirstObjectByType<RoomNavigation>();
@@ -202,11 +202,7 @@ namespace RoomXR
                 camera.gameObject.AddComponent<UsbGazeCheck>();
                 return;
             }
-            if(live){
-                var mapping=camera.gameObject.AddComponent<LiveMapping>();
-                mapping.Initialize(viewer,camera,pico);
-            }
-            if(pico)camera.gameObject.AddComponent<PreviewStats>();
+            camera.gameObject.AddComponent<PreviewStats>();
         }
         void Start(){
             head=GetComponent<Camera>();viewer=FindFirstObjectByType<GaussianViewer>();
@@ -260,7 +256,7 @@ namespace RoomXR
                 if(viewer.usbEyes){viewer.usbEyes.enabled=false;Destroy(viewer.usbEyes);viewer.usbEyes=null;}
                 viewer.requireTrackedEyes=false;
                 viewer.previewPass=false;viewer.fastPreview=false;viewer.lodActive=false;
-                // LiveMapping restores this before or after OnDestroy, depending
+                // LiveGaussianSource restores this before or after OnDestroy, depending
                 // on the Play transition. Never overwrite its saved static flag.
                 if(!liveSession)viewer.drawInSceneView=oldSceneView;
             }
