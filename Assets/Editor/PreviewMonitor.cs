@@ -38,6 +38,8 @@ internal static class PreviewMonitor
     static bool attached,haveHost;
     static string lastFps;
     static int selections,lastTurnFrames;
+    static int sampledFrame;
+    static double sampledAt;
     static double lastDegrees;
 
     static PreviewMonitor(){
@@ -69,7 +71,7 @@ internal static class PreviewMonitor
             var xr=UnityEditor.XR.Management.XRGeneralSettingsPerBuildTarget.XRGeneralSettingsForBuildTarget(BuildTargetGroup.Standalone);
             bool stream=LiveGaussianSource.Selected(v) && !UsbGazeCheck.Requested;
             bool pico=!DesktopStreamPreview.Requested && xr && xr.InitManagerOnStart && xr.Manager && xr.Manager.activeLoaders.ExistsLoader(LoaderName);
-            if(!v || v.mobilePass || (!pico && !stream))return;
+            if(!v || v.mobilePass || (!pico && !stream && !StaticGaussianSource.Selected(v)))return;
             SessionState.SetBool(Key+"Desktop",!pico);
             try{
                 Directory.CreateDirectory(Folder);
@@ -80,10 +82,22 @@ internal static class PreviewMonitor
                 SessionState.SetString(Session,file);
                 SessionState.SetString(Last,file);
                 Attach();
+                var map = stream ? v.GetComponent<LiveGaussianSource>() : null;
+                string source = !stream ? (UsbGazeCheck.Requested?"眼动诊断":"静态 PLY") :
+                    map.source==LiveGaussianSource.Source.TcpServer?"实时地图 · 外部 TCP":
+                    map.source==LiveGaussianSource.Source.RealSense?"RealSense · RGB-D 里程计":
+                    map.estimatePose?"Office0 · RGB-D 里程计":"Office0 · 数据集位姿";
+                Write("INFO","[模式] "+source+"   /   "+(pico?"PICO 串流":"电脑预览"));
                 Write("INFO","[启动] Unity "+Application.unityVersion+"   "+SystemInfo.graphicsDeviceType+"   "+SystemInfo.graphicsDeviceName);
                 if(pico)Write("INFO","[请求] "+(UsbGazeCheck.Requested?"标靶诊断":UsbGazeSource.Enabled?"USB 眼动 + 手柄":"原版输入 + 手柄")+"   等待 PICO Live Preview");
-                if(stream)Write("INFO","[地图] "+(v.GetComponent<LiveGaussianSource>().source==LiveGaussianSource.Source.LocalSimulation?"本机模拟发送 + TCP 接收":"TCP 接收外部地图"));
-                else if(!v.cloud)Write("WAIT","[模型] 未指定 Gaussian Cloud，请选择 PLY 文件");
+                if(stream){
+                    var input=v.GetComponent<LiveGaussianSource>();
+                    Write("INFO",$"[高斯] 接收上限 {input.maxPoints:N0}   等待首版地图");
+                    if(input.showRgbd)Write("INFO","[原始画面] "+(input.source==LiveGaussianSource.Source.Office0?"Office0 建图输入":"等待设备视频"));
+                }else if(!UsbGazeCheck.Requested){
+                    if(!v.cloud)Write("WAIT","[静态模型] 未加载模型，请检查点数上限和 PLY");
+                    else Write("INFO",$"[静态模型] {v.cloud.name}   {v.cloud.Count:N0} 个高斯   SH {v.cloud.Degree} 阶");
+                }
                 if(AutoOpen){
                     OpenConsole(file,!pico);
                     SessionState.SetBool(Key+"Show",true);
@@ -114,7 +128,7 @@ internal static class PreviewMonitor
         path=SessionState.GetString(Session,"");
         if(string.IsNullOrEmpty(path))return;
         previous.Clear();
-        lastTurnFrames=0;lastDegrees=0;selections=0;lastFps=null;haveHost=false;
+        lastTurnFrames=0;lastDegrees=0;selections=0;lastFps=null;haveHost=false;sampledAt=0;
         attached=true;
         Application.logMessageReceived+=Log;
         if(EditorApplication.isPlaying)EditorApplication.update+=Sample;
@@ -199,8 +213,28 @@ internal static class PreviewMonitor
         if(!viewer)viewer=Object.FindFirstObjectByType<GaussianViewer>();
         if(!navigation)navigation=Object.FindFirstObjectByType<RoomNavigation>();
         if(!camera)camera=Camera.main;
+        if(viewer && !UsbGazeCheck.Requested){
+            var live=LiveGaussianSource.Selected(viewer)?viewer.GetComponent<LiveGaussianSource>():null;
+            int limit=live?live.maxPoints:StaticGaussianSource.LimitFor(viewer);
+            int n=viewer.cloud?viewer.cloud.Count:0;
+            if(!live && viewer.TryGetComponent<StaticGaussianSource>(out var file) && file.model){
+                n=file.model.Count;
+                State("静态模型",$"{file.model.name}   SH {file.model.Degree} 阶",n<=limit,periodic);
+            }
+            State("高斯",$"总数 {n:N0} / 上限 {limit:N0}   可见 {viewer.VisibleCount:N0}",n>0 && n<=limit,periodic);
+            if(live)State("地图状态",live.StreamSummary, true,periodic);
+        }
+        if(periodic && PreviewMemory.Read(out var commit,out var ram))
+            Write(PreviewMemory.Enough(commit,ram,512UL<<20)?"INFO":"WAIT",$"[内存] 剩余提交 {commit>>20} MiB   可用 RAM {ram>>20} MiB");
         if(SessionState.GetBool(Key+"Desktop",false)){
-            if(viewer && viewer.IsLive)State("电脑渲染",$"版本 {viewer.LiveFrame}   可见 {viewer.VisibleCount:N0}",viewer.VisibleCount>0,periodic);
+            State("输入焦点",Application.isFocused?"Game 接收输入":"窗口在后台，点回 Game 继续移动",Application.isFocused);
+            if(sampledAt>0 && now>sampledAt){
+                double fps=(Time.frameCount-sampledFrame)/(now-sampledAt);
+                bool visible=viewer && viewer.VisibleCount>0;
+                bool active = !EditorApplication.isPaused && fps>0 && visible;
+                State("电脑渲染",$"{fps:F1} FPS   "+(EditorApplication.isPaused?"Unity 已暂停":fps<=0?"没有新帧":visible?"画面可见":"等待可见高斯"),active,periodic);
+            }
+            sampledFrame=Time.frameCount;sampledAt=now;
             return;
         }
         var loader=XRGeneralSettings.Instance?.Manager?.activeLoader;
@@ -248,21 +282,16 @@ internal static class PreviewMonitor
             bool sink=viewer.pointReceiver && viewer.pointReceiver.isActiveAndEnabled && viewer.pointReceiver is IScenePointSink;
             State("发送接口",sink?"已绑定本地接收组件，外部服务状态未知":viewer.pointReceiver?"接收组件未启用或类型不符":"未绑定接收组件，默认仅本地选点",!viewer.pointReceiver||sink);
         }else if(!UsbGazeCheck.Requested)State("3DGS",LiveGaussianSource.Selected(viewer)?"等待地图首版":"没有可用模型",false);
-        if(periodic && PreviewMemory.Read(out var commit,out var ram))
-            Write(PreviewMemory.Enough(commit,ram,512UL<<20)?"INFO":"WAIT",$"[内存] 剩余提交 {commit>>20} MiB   可用 RAM {ram>>20} MiB");
     }
 
     // Only the project's known status messages are forwarded. Do not copy
     // the editor log, scene positions, raw gaze or system logcat to disk.
-    static string Value(string line,string key){
-        int start=line.IndexOf(" "+key+"=",StringComparison.Ordinal);
-        if(start<0)return "-";
-        start+=key.Length+2;
-        int end=line.IndexOf(' ',start);
-        return end<0?line.Substring(start):line.Substring(start,end-start);
-    }
+    static string Value(string line,string key)=>MapMonitorLines.Value(line,key);
     static void Log(string line,string trace,LogType type){
         if(string.IsNullOrEmpty(line)||line.Contains("\n")||line.Contains("\r"))return;
+        if(line.StartsWith("静态模型有",StringComparison.Ordinal) || line.StartsWith("静态加载上限",StringComparison.Ordinal)){
+            Write("WAIT","[静态模型] "+line);return;
+        }
         if(line.StartsWith("3DGS 已暂停",StringComparison.Ordinal) || line.StartsWith("无法读取 Windows 内存",StringComparison.Ordinal)){
             Write("WAIT","[内存保护] "+line);return;
         }
@@ -271,9 +300,12 @@ internal static class PreviewMonitor
             return;
         }
         if(!line.StartsWith("LIVE_",StringComparison.Ordinal) || line.Length>480)return;
-        if(line.StartsWith("LIVE_TX ") || line.StartsWith("LIVE_RX ")){
-            string label=line.StartsWith("LIVE_TX ")?"[地图发送] ":"[地图接收] ";
-            Write(line.Contains("error=")||line.Contains("safety=")||line.Contains("stderr ")?"WAIT":"INFO",label+line.Substring(8));
+        if(line.StartsWith("LIVE_TX ") || line.StartsWith("LIVE_RX ") || line.StartsWith("LIVE_VIDEO ")){
+            var update=MapMonitorLines.Format(line);
+            if(update.text!=null)Write(update.level,update.text);
+        }else if(line.StartsWith("LIVE_DESKTOP ")){
+            string duration=Value(line,"limitSeconds");
+            Write("INFO","[试播] 仅电脑   "+(duration=="0"?"手动停止":"自动结束 "+duration+" 秒")+"   XR="+Value(line,"xrLoader"));
         }else if(line.StartsWith("LIVE_MEMORY ")){
             Write("INFO",$"[内存] 请求回收空闲导入进程   提交余量 {Value(line,"before")} → {Value(line,"after")} MiB   已恢复配置 {Value(line,"workersRestored")}");
         }else if(line.StartsWith("LIVE_XR ")){
@@ -315,7 +347,7 @@ internal static class PreviewMonitor
         IntPtr window=FindWindowW("ConsoleWindowClass",title);
         const uint NoSize=1,NoMove=2,NoActivate=16,Show=64,Async=0x4000;
         if(window==IntPtr.Zero || !SetWindowPos(window,IntPtr.Zero,0,0,0,0,NoSize|NoMove|NoActivate|Show|Async))return false;
-        Write("INFO","[日志] 独立命令行已请求显示，保留 Game 输入焦点");
+        Write("INFO","[日志] 已请求显示独立命令行");
         return true;
     }
     [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)]

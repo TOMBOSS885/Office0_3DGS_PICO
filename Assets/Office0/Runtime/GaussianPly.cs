@@ -54,14 +54,22 @@ namespace RoomXR
                 default:return BitConverter.ToSingle(b,j);
             }
         }
-        public static GaussianCloud Read(Stream f,int maxVertices=3000000)
+        // Check a selection before copying, importing or materializing a cached asset.
+        // Use the reader's bounded header parser, without decoding any vertices.
+        public static int VertexCount(string path)
+        {
+            using var f=File.OpenRead(path);
+            return ReadHeader(f,out _,out _,out _,out _,out _);
+        }
+        static int ReadHeader(Stream f,out bool ascii,out int stride,out Dictionary<string,int> names,
+            out List<int> offsets,out List<string> types)
         {
             if(!BitConverter.IsLittleEndian)throw new PlatformNotSupportedException("Little endian CPU required");
             if(Line(f)!="ply")throw new InvalidDataException("Expected a PLY file");
             string format=null, element=null;
-            int n=0,stride=0;
-            var names=new Dictionary<string,int>();
-            var offsets=new List<int>();var types=new List<string>();
+            int n=0;stride=0;
+            names=new Dictionary<string,int>();
+            offsets=new List<int>();types=new List<string>();
             for(int line=0; ;line++)
             {
                 if(line>2048)throw new InvalidDataException("PLY header too long");
@@ -80,8 +88,13 @@ namespace RoomXR
                     names.Add(w[2],names.Count);types.Add(w[1]);offsets.Add(stride);stride+=Size(w[1]);
                 }
             }
-            bool ascii=format=="ascii";
+            ascii=format=="ascii";
             if(!ascii&&format!="binary_little_endian")throw new InvalidDataException("PLY must use ASCII or binary_little_endian");
+            return n;
+        }
+        public static GaussianCloud Read(Stream f,int maxVertices=3000000)
+        {
+            int n=ReadHeader(f,out bool ascii,out int stride,out var names,out var offsets,out var types);
             if(n<1||n>maxVertices||stride<1)throw new InvalidDataException($"Invalid vertex count or exceeds import budget ({maxVertices:N0}): {n}");
             if(!ascii&&f.CanSeek&&f.Length-f.Position<(long)n*stride)throw new InvalidDataException("Truncated Gaussian PLY");
             int Field(string k)=>names.TryGetValue(k,out int j)?j:throw new InvalidDataException("Missing "+k+". This viewer expects 3D Gaussian splats, not a mesh or RGB point cloud.");

@@ -156,7 +156,8 @@ namespace RoomXR
                 BlockCount = BitConverter.ToInt32(b, 32), PayloadBytes = BitConverter.ToInt32(b, 36)
             };
             if (h.Kind < Kind.Snapshot || h.Kind > Kind.Heartbeat || h.Tag > 3 ||
-                h.Session == "00000000000000000000000000000000" || h.Revision < 1)
+                h.Session == "00000000000000000000000000000000" ||
+                (h.Revision < 1 && !(h.Revision == 0 && h.Kind == Kind.Heartbeat)))
                 throw new InvalidDataException("GSP1 invalid header " + h);
             if (h.Kind == Kind.Heartbeat || h.Kind == Kind.Complete)
             {
@@ -170,9 +171,10 @@ namespace RoomXR
                 h.BlockCount < 1 || h.BlockCount > MaxBlocks)
                 throw new InvalidDataException("GSP1 invalid revision or block count " + h);
             long data = (long)h.PayloadBytes - 8L * h.BlockCount - (snapshot ? PoseBytes : 0);
-            if (data < 0 || data % PointBytes != 0 || data > (long)maxPoints * PointBytes ||
+            if (data < 0 || data % PointBytes != 0 ||
                 (snapshot && data / PointBytes < h.BlockCount))
-                throw new InvalidDataException("GSP1 invalid payload size or point limit " + h);
+                throw new InvalidDataException("GSP1 invalid payload size " + h);
+            CheckLimit(data / PointBytes);
             h.ChangedPoints = (int)(data / PointBytes);
             return h;
         }
@@ -292,7 +294,8 @@ namespace RoomXR
                 else if (b.Count == 0) throw new InvalidDataException("GSP1 missing deletion target");
                 else size++;
             }
-            if (points < 1 || points > maxPoints || size < 1 || size > MaxBlocks)
+            CheckLimit(points);
+            if (points < 1 || size < 1 || size > MaxBlocks)
                 throw new InvalidDataException("GSP1 empty or oversized map");
 
             var merged = new Block[size];
@@ -307,6 +310,12 @@ namespace RoomXR
             Array.Copy(old, i, merged, j, old.Length - i);
             next.Count = points;
             next.Blocks = merged;
+        }
+
+        void CheckLimit(long count)
+        {
+            if (count > maxPoints)
+                throw new InvalidDataException($"实时地图 {count:N0} 个高斯，超过接收上限 {maxPoints:N0}。请调整上限或减少发送端点数后重新播放。");
         }
 
         internal GaussianFrame Flatten(Map map, GaussianFrame reuse)

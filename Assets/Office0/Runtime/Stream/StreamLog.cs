@@ -13,7 +13,7 @@ namespace RoomXR
     {
         readonly object gate = new object();
         readonly Queue<string> tail = new Queue<string>();
-        StreamWriter tx, rx;
+        StreamWriter tx, rx, video;
         bool closed;
         public string Folder { get; }
 
@@ -33,21 +33,27 @@ namespace RoomXR
         StreamWriter Open(string name) =>
             new StreamWriter(Path.Combine(Folder, name), false, new UTF8Encoding(false)) { AutoFlush = true };
 
-        public void Send(string message) => Write(true, message);
-        public void Receive(string message) => Write(false, message);
+        public void Send(string message) => Write("LIVE_TX ", message);
+        public void Receive(string message) => Write("LIVE_RX ", message);
+        public void Video(string message) => Write("LIVE_VIDEO ", message);
 
-        void Write(bool sender, string text)
+        void Write(string prefix, string text)
         {
             if (string.IsNullOrWhiteSpace(text)) return;
             lock (gate)
             {
                 if (closed) return;
                 text = text.Replace('\r', ' ').Replace('\n', ' ');
-                try { (sender ? tx : rx)?.WriteLine(DateTime.Now.ToString("HH:mm:ss.fff") + " " + text); }
-                catch (IOException) { /* Disk errors must not stop rendering. */ }
+                try
+                {
+                    if (prefix == "LIVE_VIDEO " && video == null && rx != null) video = Open("video.log");
+                    var writer = prefix == "LIVE_TX " ? tx : prefix == "LIVE_RX " ? rx : video;
+                    writer?.WriteLine(DateTime.Now.ToString("HH:mm:ss.fff") + " " + text);
+                }
+                catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { }
                 if (tail.Count >= 128) tail.Dequeue();
                 if (text.Length > 440) text = text.Substring(0, 440);
-                tail.Enqueue((sender ? "LIVE_TX " : "LIVE_RX ") + text);
+                tail.Enqueue(prefix + text);
             }
         }
 
@@ -72,6 +78,7 @@ namespace RoomXR
                 closed = true;
                 try { tx?.Dispose(); } catch (IOException) { }
                 try { rx?.Dispose(); } catch (IOException) { }
+                try { video?.Dispose(); } catch (IOException) { }
             }
             FlushConsole(128);
         }

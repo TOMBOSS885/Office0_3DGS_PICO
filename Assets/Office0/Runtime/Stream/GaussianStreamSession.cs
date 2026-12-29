@@ -16,7 +16,10 @@ namespace RoomXR
         readonly bool requireStereo;
         StreamRig rig;
         StreamLog log;
-        OfficeSimulation simulation;
+        LocalMapServer server;
+        RgbdPreview preview;
+        string previewIssue, summary;
+        double finishVideoAt;
         GaussianReceiver receiver;
         GaussianFrame pending;
         MapPlacement placement;
@@ -28,7 +31,10 @@ namespace RoomXR
         static double Now => Stopwatch.GetTimestamp() * (1000.0 / Stopwatch.Frequency);
 
         public string Folder => log?.Folder;
-        public int DisplayedTag { get; private set; }
+        public string CameraStatus => preview?.Status ?? previewIssue ?? "已关闭";
+        public string Summary => summary ?? $"已应用 {applied}  ·  已绘制 {drawn}  ·  合并 {(receiver?.Coalesced ?? 0)+superseded}  ·  {(receiver?.Bytes ?? 0)/1048576d:F1} MiB";
+        public void ReopenPreview() => UpdateVideo(true);
+        public string Progress => server?.Progress;
         public int DrawnVersion { get; private set; }
         public bool Paused { get; private set; }
         public bool Finished { get; private set; }
@@ -40,7 +46,7 @@ namespace RoomXR
                 if (Error != null) return Error;
                 if (Finished) return $"已绘制最终版 v{DrawnVersion}，可继续探索";
                 if (waitingForView) return "最终版已加载，等待相机看到地图。按 A 或 R 复位。";
-                if (receiver == null) return "正在启动本机模拟发送端";
+                if (receiver == null) return "正在启动 RGB-D 建图端";
                 string state = Paused ? "暂停显示，后台继续接收" : receiver.Status;
                 return $"{state}    接收 v{receiver.Revision}    显示 v{DrawnVersion}    合并 {receiver.Coalesced + superseded}";
             }
@@ -54,10 +60,10 @@ namespace RoomXR
             requireStereo = stereo;
         }
 
-        public void Connect(LiveGaussianSource input)
+        public void Connect(LiveGaussianSource input, int testFrames = 0)
         {
             string root = Path.GetDirectoryName(Application.dataPath);
-            bool local = input.source == LiveGaussianSource.Source.LocalSimulation;
+            bool local = input.source != LiveGaussianSource.Source.TcpServer;
             log = new StreamLog(root, local);
             log.Receive($"启动 source={input.source} stereo={requireStereo} logs={Folder}");
             log.FlushConsole();
@@ -69,10 +75,46 @@ namespace RoomXR
             viewer.BeginLive(camera);
             rig = new StreamRig(nav, camera);
             Camera.onPostRender += PostRender;
+            if (input.showRgbd && Application.isPlaying)
+            {
+                try { preview = new RgbdPreview(input, root, log); }
+                catch (Exception e) { VideoFailed(e); }
+            }
             if (local)
-                simulation = new OfficeSimulation(root, LiveGaussianSource.Python, input.simulationPly,
-                    input.simulationPose, Math.Max(50, input.intervalMs), log.Send);
+            {
+                if (!PreviewMemory.Check("本机 RGB-D 融合", limit * 350L + (256L << 20)))
+                    throw new InvalidOperationException("没有足够内存启动本机融合，请降低上限或释放内存。");
+                server = new LocalMapServer(root, LiveGaussianSource.Python, LiveGaussianSource.RgbdDirectory,
+                    log.Send, limit, input.captureFps, input.publishEvery, input.sampleStride, input.voxelMm,
+                    preview == null ? 0 : input.previewFps, testFrames > 0 ? testFrames : input.frameLimit,
+                    input.estimatePose, input.source == LiveGaussianSource.Source.RealSense ? input.cameraSerial ?? "" : null);
+            }
             else ConnectReceiver(input.host.Trim(), input.port);
+        }
+
+        void VideoFailed(Exception error)
+        {
+            previewIssue = error.Message;
+            log.Video("WAIT " + previewIssue);
+            preview?.Dispose();
+            preview = null;
+        }
+
+        void UpdateVideo(bool reopen = false)
+        {
+            try
+            {
+                preview?.Update(server, receiver?.VideoSession, reopen);
+                if ((Finished || receiver?.Complete == true) && finishVideoAt == 0)
+                    finishVideoAt = Now + (preview == null ? 0 : 1250);
+                if (finishVideoAt > 0 && Now >= finishVideoAt)
+                {
+                    preview?.Complete();
+                    server?.RequestStop();
+                    finishVideoAt = -1;
+                }
+            }
+            catch (Exception e) { VideoFailed(e); }
         }
 
         void ConnectReceiver(string host, int port)
@@ -98,17 +140,17 @@ namespace RoomXR
         {
             if (disposed) return;
             log.FlushConsole();
+            UpdateVideo();
             if (Finished || Error != null) return;
             try
             {
-                simulation?.Check();
+                server?.Check();
                 if (receiver == null)
                 {
-                    if (simulation.Port > 0) ConnectReceiver("127.0.0.1", simulation.Port);
+                    if (server.Port > 0) ConnectReceiver("127.0.0.1", server.Port);
                     return;
                 }
                 if (receiver.Error != null) throw new IOException(receiver.Error);
-                if (receiver.Complete) simulation?.RequestStop();
                 if (Paused) return;
                 double now = Now;
                 if (lastTick > 0 && now - lastTick > 250) catchUp = true;
@@ -138,7 +180,6 @@ namespace RoomXR
                     if (viewer.PumpLive(pending, camera))
                     {
                         if (newMap) { rig.Place(placement.Spawn); DrawnVersion = 0; }
-                        DisplayedTag = pending.Tag;
                         readyAt = pending.ReadyMs;
                         applied++;
                         uploaded += viewer.UploadedPoints;
@@ -195,6 +236,7 @@ namespace RoomXR
         {
             if (receiver != null)
             {
+                summary = Summary;
                 receiver.Dispose();
                 log.Receive($"end={reason} received={receiver.Received} revision={receiver.Revision} bytes={receiver.Bytes} merged={receiver.Coalesced} superseded={superseded} applied={applied} rendered={drawn} lastDrawn={DrawnVersion} gpuPoints={uploaded} fullPoints={full}");
                 receiver = null;
@@ -202,8 +244,10 @@ namespace RoomXR
             pending = null;
             if (reason != "complete")
             {
-                simulation?.Dispose();
-                simulation = null;
+                preview?.Dispose();
+                preview = null;
+                server?.Dispose();
+                server = null;
             }
             log?.FlushConsole(128);
         }

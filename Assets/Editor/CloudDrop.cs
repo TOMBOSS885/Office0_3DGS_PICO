@@ -26,8 +26,12 @@ public sealed class CloudDrop : AssetPostprocessor
         EditorApplication.delayCall+=()=>{
             var v=UnityEngine.Object.FindObjectsByType<GaussianViewer>(FindObjectsSortMode.None);
             if(v.Length!=1||!StaticGaussianSource.Selected(v[0])||!v[0].autoLoadSingleImport||EditorApplication.isCompiling)return;
-            var data=AssetDatabase.LoadAssetAtPath<GaussianCloud>(added);
-            if(data && v[0].cloud!=data && v[0].stagedCloud!=data)RoomSetup.Use(data);
+            try{
+                int count=RoomSetup.CheckFile(v[0],added);
+                var data=AssetDatabase.LoadAssetAtPath<GaussianCloud>(added);
+                if(!data)RoomSetup.CheckImportLimit(v[0],count,added);
+                else if(v[0].cloud!=data && v[0].stagedCloud!=data)RoomSetup.Use(v[0],data);
+            }catch(Exception e){Debug.LogWarning($"未自动加载 {added}。{e.Message}",v[0]);}
         };
     }
 }

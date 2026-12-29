@@ -21,10 +21,9 @@ namespace RoomXR
         static Camera cam;
         static RenderTexture target;
         static double deadline, next;
-        static int capture, draws;
+        static int draws, initialCount;
         static bool started;
         static ulong minCommit, minRam;
-        static readonly string[] labels = { "initial", "growth", "rescan", "correction" };
 
         [MenuItem(Menu, true)]
         static bool Ready() => !started && !EditorApplication.isPlayingOrWillChangePlaymode && !EditorApplication.isCompiling;
@@ -39,7 +38,7 @@ namespace RoomXR
                 return;
             }
             started = true;
-            capture = draws = 0;
+            initialCount = draws = 0;
             next = 0;
             try
             {
@@ -53,10 +52,10 @@ namespace RoomXR
                     throw new Exception("Missing sample camera, renderer or shader");
                 var file = viewer.GetComponent<StaticGaussianSource>();
                 var live = viewer.GetComponent<LiveGaussianSource>();
-                source = AssetDatabase.LoadAssetAtPath<GaussianCloud>("Assets/Office0/Data/office0.ply");
-                if (!source || !file || file.model != source || file.enabled || !LiveGaussianSource.Selected(viewer) ||
-                    live.source != LiveGaussianSource.Source.LocalSimulation)
-                    throw new Exception("Office0 or live source unavailable");
+                if (!file || file.enabled || !LiveGaussianSource.Selected(viewer) ||
+                    live.source != LiveGaussianSource.Source.Office0)
+                    throw new Exception("Live source unavailable");
+                viewer.cloud = null;
                 viewer.gameObject.layer = 30;
                 viewer.drawInSceneView = false;
                 cam.enabled = false;
@@ -68,7 +67,7 @@ namespace RoomXR
                 cam.targetTexture = target = new RenderTexture(960, 540, 24, RenderTextureFormat.ARGB32);
                 cam.aspect = target.width / (float)target.height;
                 session = new GaussianStreamSession(viewer, cam, null, false);
-                session.Connect(live);
+                session.Connect(live, 48);
                 deadline = EditorApplication.timeSinceStartup + 75;
                 EditorApplication.update += Tick;
                 EditorApplication.quitting += Stop;
@@ -98,16 +97,15 @@ namespace RoomXR
                     if (viewer.LiveFrame == session.DrawnVersion)
                     {
                         draws++;
-                        int tag = session.DisplayedTag;
-                        if ((capture & (1 << tag)) == 0)
+                        if (draws == 1)
                         {
-                            Save(labels[tag]);
-                            capture |= 1 << tag;
+                            initialCount = viewer.cloud.Count;
+                            Save("first-input");
                         }
                     }
                 }
                 if (!session.Finished) return;
-                Compare();
+                Finish();
             }
             catch (Exception e) { Stop(); Debug.LogException(e); }
         }
@@ -127,38 +125,33 @@ namespace RoomXR
             finally { RenderTexture.active = active; Object.DestroyImmediate(image); }
         }
 
-        static void Compare()
+        static void Finish()
         {
-            if (viewer.cloud.Count != source.Count || viewer.VisibleCount < 1 || capture != 15)
-                throw new InvalidDataException($"Missing points or stages, count={viewer.cloud.Count} stages={capture}");
-            int revision = viewer.LiveFrame;
-            int visible = viewer.VisibleCount;
-            var live = Save("final");
+            if (draws < 2 || viewer.VisibleCount < 1 || viewer.cloud.Count <= initialCount)
+                throw new InvalidDataException("RGB-D fusion did not produce visible geometry");
+            int revision = viewer.LiveFrame, visible = viewer.VisibleCount, count = viewer.cloud.Count;
             var surface = viewer.GetSurface();
             if (surface == null || !surface.Ready || !surface.Cast(new Ray(cam.transform.position,cam.transform.forward),
                     viewer.CloudToWorld, .06f, 15, viewer.opacityCutoff, viewer.pickRadius, out _))
                 throw new Exception("No live surface at the center ray");
+            var pixels = Save("rgbd-map");
+            int lit = 0;
+            foreach (var c in pixels) if (c.r>40 || c.g>40 || c.b>40) lit++;
+            if (lit < 1000) throw new Exception("RGB-D map contains no visible pixels");
             session.Dispose();
             var file = viewer.GetComponent<StaticGaussianSource>();
+            source = file.model;
             file.enabled = true;
-            if (viewer.IsLive || viewer.cloud != source || file.model != source ||
+            if (viewer.IsLive || !source || viewer.cloud != source ||
                 viewer.GetComponent<LiveGaussianSource>().enabled || !StaticGaussianSource.Selected(viewer))
                 throw new InvalidOperationException("Static source was not restored");
-            viewer.previewPass = true;
-            cam.clearFlags = CameraClearFlags.SolidColor;
-            cam.backgroundColor = new Color(.025f,.043f,.068f);
-            StaticGaussianSource.UseAsset(viewer, source);
-            var reference = Save("static");
-            long difference = 0, lit = 0;
-            for (int i = 0; i < reference.Length; i++)
-            {
-                Color32 a = live[i], b = reference[i];
-                difference += Math.Abs(a.r-b.r) + Math.Abs(a.g-b.g) + Math.Abs(a.b-b.b);
-                if (a.r>40 || a.g>40 || a.b>40) lit++;
-            }
-            double mae = difference / (3.0 * reference.Length);
-            if (lit < 1000 || mae > 3) throw new Exception($"Render mismatch MAE={mae:F4}, lit={lit}");
-            string result = FormattableString.Invariant($"STREAM_CHECK PASS sample=Office0Stream centerHit=true draws={draws} revision={revision} count={source.Count} visible={visible} lit={lit} rgbMAE={mae:F5} minCommitMiB={minCommit>>20} minRamMiB={minRam>>20}");
+            int previous = file.maxPoints;
+            file.maxPoints = source.Count - 1;
+            if (StaticGaussianSource.CheckPlayLimit(viewer, out _)) throw new Exception("Static limit was ignored");
+            file.maxPoints = source.Count;
+            if (!StaticGaussianSource.CheckPlayLimit(viewer, out _)) throw new Exception("Exact-limit static model rejected");
+            file.maxPoints = previous;
+            string result = $"STREAM_CHECK PASS input=RGBD staticLimit=true centerHit=true draws={draws} revision={revision} count={count} visible={visible} lit={lit} minCommitMiB={minCommit>>20} minRamMiB={minRam>>20}";
             File.WriteAllText(Path.Combine(session.Folder, "check.txt"), result);
             Debug.Log(result);
             Stop();

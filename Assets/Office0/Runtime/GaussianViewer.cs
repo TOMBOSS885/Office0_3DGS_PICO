@@ -179,6 +179,8 @@ namespace RoomXR
 #if UNITY_EDITOR_WIN
             if(IsLive)throw new InvalidOperationException("请先切回静态 PLY 再加载文件。");
 #endif
+            if(data && !StaticGaussianSource.CanLoad(this,data.Count,out var reason))
+                throw new InvalidOperationException(reason);
             cloud=data; Release();
             if(frame && cloud)Frame();
         }
@@ -335,6 +337,19 @@ namespace RoomXR
             if(!IsLive && !StaticGaussianSource.Selected(this))return;
 #endif
             if(!cloud){if(bound)Release();return;}
+            // Scene deserialization and direct assignments can bypass Load.
+            // Check before allocating or drawing, including an already bound cloud.
+#if UNITY_EDITOR_WIN
+            if(!IsLive)
+#endif
+            {
+                if(!StaticGaussianSource.CanLoad(this,cloud.Count,out var reason)){
+                    if(bound)Release();
+                    if(Status!=reason)Debug.LogWarning(reason,this);
+                    Status=reason;
+                    return;
+                }
+            }
 #if UNITY_EDITOR_WIN
             if(UnityEditor.EditorApplication.timeSinceStartup<retryBindAt || !PreviewMemory.CanRender(this))return;
             if(IsLive && (scene || cam!=liveCamera || !mat || bound!=cloud || mat.shader!=shader))return;

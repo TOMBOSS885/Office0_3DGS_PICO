@@ -435,6 +435,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: fe0ec6e939254a0e8aeb5b6f77b61fd0, type: 3}
   m_Name:
   m_EditorClassIdentifier: Assembly-CSharp::RoomXR.StaticGaussianSource
+  maxPoints: 4000000
   model: {fileID: -4216044325564689860, guid: 6704dec88aeb0a74aa379be5556bbe8c, type: 3}
   axis: 2
   drawInSceneView: 1
@@ -459,9 +460,15 @@ MonoBehaviour:
   host: 127.0.0.1
   port: 47652
   maxPoints: 1000000
-  simulationPly: Assets/Office0/Data/office0.ply
-  simulationPose: Tools/ExamplePose.json
-  intervalMs: 600
+  captureFps: 12
+  publishEvery: 12
+  sampleStride: 7
+  voxelMm: 16
+  frameLimit: 0
+  showRgbd: 1
+  previewFps: 12
+  previewPort: 47653
+  previewHost:
 --- !u!4 &364120613
 Transform:
   m_ObjectHideFlags: 0

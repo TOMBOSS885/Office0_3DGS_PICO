@@ -23,8 +23,9 @@ namespace RoomXR
 
         public static void StartPreview()
         {
-            if (EditorApplication.isPlayingOrWillChangePlaymode || EditorApplication.isCompiling ||
-                !LiveGaussianSource.Selected(Object.FindFirstObjectByType<GaussianViewer>())) return;
+            var viewer = Object.FindFirstObjectByType<GaussianViewer>();
+            if (EditorApplication.isPlayingOrWillChangePlaymode || EditorApplication.isCompiling || !viewer ||
+                (!LiveGaussianSource.Selected(viewer) && !(StaticGaussianSource.Selected(viewer) && viewer.cloud))) return;
             if (!PreviewMemory.Read(out var commit, out var ram) || commit < (10UL << 30) || ram < (6UL << 30))
             {
                 Debug.LogWarning("桌面验证需要 10 GiB 可用提交额度和 6 GiB 可用内存。");
@@ -50,9 +51,13 @@ namespace RoomXR
             if (!Requested) return;
             if (state == PlayModeStateChange.EnteredPlayMode)
             {
-                endAt = EditorApplication.timeSinceStartup + 40;
-                EditorApplication.update += Watch;
-                Debug.Log($"LIVE_RX desktop=true xrLoader={XRGeneralSettings.Instance?.Manager?.activeLoader != null} limitSeconds=40");
+                bool live = LiveGaussianSource.Selected(Object.FindFirstObjectByType<GaussianViewer>());
+                if (!live)
+                {
+                    endAt = EditorApplication.timeSinceStartup + 40;
+                    EditorApplication.update += Watch;
+                }
+                Debug.Log($"LIVE_DESKTOP xrLoader={XRGeneralSettings.Instance?.Manager?.activeLoader != null} limitSeconds={(live ? 0 : 40)}");
             }
             if (state == PlayModeStateChange.ExitingPlayMode || state == PlayModeStateChange.EnteredEditMode)
                 Cancel();

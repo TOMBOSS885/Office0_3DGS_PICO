@@ -24,7 +24,7 @@ namespace RoomXR
         volatile bool stopping;
         volatile string error, status = "正在连接";
         volatile bool complete;
-        volatile string session;
+        volatile string session, videoSession;
         volatile int revision, received, coalesced;
         // pending = latest has yet to be claimed. A request reserves at most
         // one other revision, either building or ready. No queue of deltas.
@@ -36,6 +36,7 @@ namespace RoomXR
         public string Error => error;
         public string Status => status;
         public string Session => session;
+        public string VideoSession => videoSession;
         public int Revision => revision;
         public int Received => received;
         public int Coalesced => coalesced;
@@ -155,6 +156,7 @@ namespace RoomXR
                 latest = map;
                 pending = true;
                 session = h.Session;
+                videoSession = h.Session;
                 revision = h.Revision;
                 received++;
                 status = "接收中";
@@ -220,6 +222,15 @@ namespace RoomXR
                 Header h = protocol.ReadHeader(stream);
                 if (retired.Contains(h.Session))
                     throw new IOException("retired session " + h);
+                // A camera may produce RGB-D before it has enough features
+                // for a pose. Version zero authorizes preview, never a delta.
+                if (!synced && h.Kind == Kind.Heartbeat && h.Revision == 0)
+                {
+                    if (videoSession != h.Session) Log($"camera ready session={h.Session}");
+                    videoSession = h.Session;
+                    status = "已取得会话，等待有效地图";
+                    continue;
+                }
                 bool same = h.Session == session;
                 if (h.Kind != Kind.Snapshot && (!synced || !same))
                     throw new IOException("snapshot required " + h);

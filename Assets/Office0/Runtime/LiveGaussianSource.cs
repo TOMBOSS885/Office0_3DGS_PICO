@@ -1,6 +1,7 @@
 using UnityEngine;
 #if UNITY_EDITOR_WIN
 using System;
+using System.IO;
 using UnityEditor;
 using UnityEngine.InputSystem;
 using UnityEngine.XR.Management;
@@ -12,14 +13,22 @@ namespace RoomXR
     [AddComponentMenu("3DGS/Live Gaussian Source")]
     public sealed class LiveGaussianSource : MonoBehaviour
     {
-        public enum Source { LocalSimulation, TcpServer }
+        public enum Source { Office0, TcpServer, RealSense }
         public Source source;
         public string host = "127.0.0.1";
         [Range(1, 65535)] public int port = 47652;
         [Min(1)] public int maxPoints = 1000000;
-        public string simulationPly = "Assets/Office0/Data/office0.ply";
-        public string simulationPose = "Tools/ExamplePose.json";
-        [Min(50)] public int intervalMs = 600;
+        [Range(1,30)] public int captureFps = 12;
+        [Range(1,60)] public int publishEvery = 12;
+        [Range(3,24)] public int sampleStride = 7;
+        [Range(10,80)] public int voxelMm = 16;
+        [Min(0)] public int frameLimit;
+        public bool showRgbd = true;
+        [Range(1, 30)] public int previewFps = 12;
+        [Min(1)] public int previewPort = 47653;
+        public string previewHost = "";
+        public bool estimatePose;
+        public string cameraSerial = "";
 
 #if UNITY_EDITOR_WIN
         static string PythonKey => "RoomXR.Stream.Python." + Application.dataPath;
@@ -29,14 +38,43 @@ namespace RoomXR
             set => EditorPrefs.SetString(PythonKey, value);
         }
 
+        static string RgbdConfig => Path.Combine(Path.GetDirectoryName(Application.dataPath), "UserSettings", "Office0Rgbd.txt");
+        static string cachedDirectory;
+        public static string RgbdDirectory
+        {
+            get
+            {
+                if (cachedDirectory != null) return cachedDirectory;
+                try
+                {
+                    if (File.Exists(RgbdConfig)) return cachedDirectory = File.ReadAllText(RgbdConfig).Trim();
+                }
+                catch (Exception e) { Debug.LogWarning("无法读取视频目录配置。" + e.Message); }
+                return cachedDirectory = Environment.GetEnvironmentVariable("ROOMXR_OFFICE_RGBD") ?? "";
+            }
+            set
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(RgbdConfig));
+                File.WriteAllText(RgbdConfig, value.Trim());
+                cachedDirectory = value.Trim();
+            }
+        }
+
         public static bool Selected(GaussianViewer viewer) =>
             viewer && !viewer.mobilePass && viewer.TryGetComponent<LiveGaussianSource>(out var source) && source.isActiveAndEnabled;
 
         GaussianStreamSession session;
+        bool restoreBackground, previousBackground;
         public string Status => session?.Status ?? "等待播放";
         public string Folder => session?.Folder;
         public bool Paused => session?.Paused ?? false;
         public bool CanPause => session != null && !session.Finished && session.Error == null;
+        public string CameraStatus => session?.CameraStatus ?? "尚未启动";
+        public string InputProgress => session?.Progress;
+        public bool Finished => session?.Finished ?? false;
+        public bool Failed => session?.Error != null;
+        public string StreamSummary => session?.Summary ?? "等待输入";
+        public void ReopenPreview() => session?.ReopenPreview();
         public void TogglePause() => session?.TogglePause();
 
         void OnEnable()
@@ -69,6 +107,14 @@ namespace RoomXR
             try
             {
                 var nav = camera.GetComponentInParent<RoomNavigation>();
+                // Desktop has no PreviewStats owner. Keep consuming and drawing
+                // maps while the operator interacts with the camera or logs.
+                if (!stereo)
+                {
+                    previousBackground = Application.runInBackground;
+                    Application.runInBackground = true;
+                    restoreBackground = true;
+                }
                 session = new GaussianStreamSession(viewer, camera, nav, stereo);
                 session.Connect(this);
                 AssemblyReloadEvents.beforeAssemblyReload += Stop;
@@ -77,6 +123,7 @@ namespace RoomXR
             }
             catch (Exception e)
             {
+                Debug.LogWarning("LIVE_RX error=" + e.Message);
                 Stop();
                 Debug.LogError("地图输入启动失败。"+e.Message, this);
                 EditorApplication.ExitPlaymode();
@@ -116,6 +163,11 @@ namespace RoomXR
             EditorApplication.update -= WatchMemory;
             session?.Dispose();
             session = null;
+            if (restoreBackground)
+            {
+                Application.runInBackground = previousBackground;
+                restoreBackground = false;
+            }
         }
 #endif
     }

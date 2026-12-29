@@ -107,27 +107,43 @@ public static class RoomSetup
         }
         return y.ReadByte()==-1;
     }
+    internal static int CheckFile(GaussianViewer viewer,string path){
+        int count=GaussianPly.VertexCount(path);
+        if(!StaticGaussianSource.CanLoad(viewer,count,out var reason))
+            throw new InvalidDataException(reason);
+        return count;
+    }
+    // Only check the importer if no cached GaussianCloud exists. Never change
+    // a per-asset override or reimport a usable model to apply the viewer limit.
+    internal static void CheckImportLimit(GaussianViewer viewer,int count,string assetPath){
+        var importer=string.IsNullOrEmpty(assetPath)?null:AssetImporter.GetAtPath(assetPath) as GaussianCloudImporter;
+        int limit=importer?importer.vertexLimit:3_000_000;
+        if(count>limit)
+            throw new InvalidDataException($"文件有 {count:N0} 个高斯，符合组件的静态加载上限 {StaticGaussianSource.LimitFor(viewer):N0}，" +
+                $"但超过 PLY Importer 的 Vertex Limit（{limit:N0}）。两项设置互相独立。" +
+                "请将文件放入 Assets，选中该 PLY，调高 Vertex Limit 并点击 Apply，再加载。也可在播放时直接打开原文件。");
+    }
     [MenuItem("3DGS/选择 PLY 文件并加载...")]
-    public static void ChooseFile(){
-#if UNITY_EDITOR_WIN
-        if(!StaticGaussianSource.Selected(Active())){Debug.LogWarning("请先勾选静态 PLY 加载。");return;}
-#endif
+    public static void ChooseFile()=>ChooseFile(Active());
+    internal static void ChooseFile(GaussianViewer v){
+        if(!StaticGaussianSource.Selected(v)){Debug.LogWarning("请先勾选静态 PLY 加载。");return;}
         string path=EditorUtility.OpenFilePanel("打开一个 3DGS PLY","","ply");
         if(string.IsNullOrEmpty(path))return;
         try{
+            int count=CheckFile(v,path);
             var inside=FileUtil.GetProjectRelativePath(path);
             bool external=string.IsNullOrEmpty(inside)||!inside.StartsWith("Assets/",StringComparison.OrdinalIgnoreCase);
             string candidate=external?"Assets/Office0/Data/"+Path.GetFileName(path):inside;
             if(!external || SameFile(path,candidate)){
                 var existing=AssetDatabase.LoadAssetAtPath<GaussianCloud>(candidate);
-                if(existing){Use(existing);return;}
+                if(existing){Use(v,existing);return;}
             }
             if(EditorApplication.isPlaying){
-                var v=Active();if(!v)throw new Exception("请先打开 GaussianRoom 场景。");
                 var file=v.GetComponent<StaticGaussianSource>();
                 if(!file)file=v.gameObject.AddComponent<StaticGaussianSource>();
                 file.OpenFile(path);return;
             }
+            CheckImportLimit(v,count,external?null:inside);
             if(external){
                 inside=AssetDatabase.GenerateUniqueAssetPath(candidate);
                 File.Copy(path,inside);
@@ -137,20 +153,19 @@ public static class RoomSetup
             finally{CloudDrop.suppress=false;}
             var asset=AssetDatabase.LoadAssetAtPath<GaussianCloud>(inside);
             if(!asset)throw new InvalidDataException("导入失败。请在 Console 查看具体原因。若高斯数量超过上限，选中 PLY，检查 Inspector 中的 Vertex Limit。");
-            Use(asset);
+            Use(v,asset);
         }catch(Exception ex){EditorUtility.DisplayDialog("3DGS",ex.Message,"确定");}
     }
     [MenuItem("Assets/3DGS/在当前场景加载",true)]
     static bool IsCloud()=>Selection.activeObject is GaussianCloud;
     [MenuItem("Assets/3DGS/在当前场景加载")]
     static void Selected()=>Use(Selection.activeObject as GaussianCloud);
-    public static void Use(GaussianCloud cloud){
-#if UNITY_EDITOR_WIN
-        if(!StaticGaussianSource.Selected(Active())){Debug.LogWarning("请先勾选静态 PLY 加载。");return;}
-#endif
+    public static void Use(GaussianCloud cloud)=>Use(Active(),cloud);
+    internal static void Use(GaussianViewer v,GaussianCloud cloud){
         if(!cloud)return;
-        var v=Active();
         if(!v){Debug.LogError("请先打开 GaussianRoom 场景。");return;}
+        if(!StaticGaussianSource.Selected(v)){Debug.LogWarning("请先勾选静态 PLY 加载。");return;}
+        if(!StaticGaussianSource.CanLoad(v,cloud.Count,out var reason)){Debug.LogWarning(reason,v);return;}
         var walk=Object.FindFirstObjectByType<RoomNavigation>();
         if(!Application.isPlaying){
             Undo.RecordObject(v,"Load Gaussian PLY");

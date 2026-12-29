@@ -68,6 +68,17 @@ namespace RoomXR
                 EditorApplication.isPlaying=false;
                 return;
             }
+            if(!live && !UsbGazeCheck.Requested){
+                if(!StaticGaussianSource.CheckPlayLimit(viewer,out var reason)){
+                    Debug.LogWarning(reason+"本次播放已取消。",viewer);
+                    EditorApplication.isPlaying=false;
+                    return;
+                }
+                // Undo can restore the limit before the next ExecuteAlways update.
+                // The normal memory gate must see the model that will enter Play.
+                if(!viewer.mobilePass && viewer.TryGetComponent<StaticGaussianSource>(out var source) &&
+                    source.model && !viewer.cloud)source.ApplySettings();
+            }
             if(!viewer.cloud && !live)return;
             long bytes=live?1L<<29:(long)viewer.cloud.Count*(viewer.cloud.Words*4+16);
             viewer.ReleaseEditView();

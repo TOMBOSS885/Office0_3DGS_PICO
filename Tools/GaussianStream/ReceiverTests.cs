@@ -623,11 +623,44 @@ internal static class ReceiverTests
         Console.WriteLine("PASS repeated EOF stops after 5 retries without progress");
     }
 
+    static void CameraBeforeMap()
+    {
+        using var s = new Peer();
+        s.Send(Packet(A, 4, 0));
+        s.Until(() => s.Rx.VideoSession == A, "missing camera session");
+        Check(s.Rx.Revision == 0 && s.Rx.Received == 0 && s.Rx.Take() == null, "heartbeat became geometry");
+        s.Send(Packet(A, 1, 1, 0, (1, 2, 1)));
+        s.Send(Packet(A, 3, 1));
+        s.Until(() => s.Rx.Complete, "first map after camera timeout");
+        var first = s.Take();
+        Check(first.Session == s.Rx.VideoSession && first.Count == 2, "image/map session mismatch");
+        s.Rx.Recycle(first);
+        Console.WriteLine("PASS session announcement, video before first pose, matching first map");
+    }
+
+    static void ConfiguredLimit()
+    {
+        var decoder = new GaussianProtocol(3, null, () => false);
+        var first = Decode(decoder, Packet(A, 1, 1, 0, (1, 3, 5)));
+        Check(first.Count == 3, "equal limit");
+        foreach (var raw in new[] { Packet(A, 1, 2, 0, (1, 4, 5)), Packet(A, 2, 2, 1, (2, 1, 2)) })
+        {
+            try { Decode(decoder, raw, first); throw new Exception("accepted more than the chosen point limit"); }
+            catch (InvalidDataException e) { Check(e.Message.Contains("上限"), "limit error not actionable"); }
+            Check(first.Count == 3 && first.Header.Revision == 1, "over-limit packet mutated previous version");
+        }
+        var fixedMap = Decode(decoder, Packet(A, 2, 2, 3, (1, 2, 6), (2, 1, 8)), first);
+        Check(fixedMap.Count == 3, "atomic replacement counted temporary duplicates");
+        Console.WriteLine("PASS configured point limit, exact fit, oversized snapshot/delta and atomic replacement");
+    }
+
     static int Main()
     {
         try
         {
             DecodeCases();
+            ConfiguredLimit();
+            CameraBeforeMap();
             Growth();
             SlowConsumer();
             Pressure();
