@@ -1,0 +1,21 @@
+param([string]$EditorData = 'E:\unity\6000.3.24f1\Editor\Data')
+$ErrorActionPreference = 'Stop'
+$root = (Get-Item -LiteralPath (Join-Path $PSScriptRoot '..')).FullName
+$runtime = Join-Path $root 'Assets\Office0\Runtime\Stream'
+$framework = Join-Path $EditorData 'MonoBleedingEdge\lib\mono\4.5'
+$mono = Join-Path $EditorData 'MonoBleedingEdge\bin\mono.exe'
+$dotnet = Join-Path $EditorData 'NetCoreRuntime\dotnet.exe'
+$compiler = Join-Path $EditorData 'DotNetSdkRoslyn\csc.dll'
+# No project import, NuGet restore, Python process, GPU or persistent test output.
+$exe = Join-Path ([IO.Path]::GetTempPath()) ('GSP1-' + [Guid]::NewGuid().ToString('N') + '.exe')
+try {
+    & $dotnet $compiler /nologo /target:exe /warnaserror+ /optimize+ /nostdlib /define:UNITY_EDITOR_WIN `
+        "/out:$exe" "/r:$framework\mscorlib.dll" "/r:$framework\System.dll" "/r:$framework\System.Core.dll" `
+        "/r:$framework\Facades\netstandard.dll" "$runtime\GaussianProtocol.cs" "$runtime\GaussianReceiver.cs" `
+        "$PSScriptRoot\GaussianStream\ReceiverTests.cs"
+    if ($LASTEXITCODE) { throw 'GSP1 test compilation failed' }
+    & $mono $exe
+    if ($LASTEXITCODE) { throw 'GSP1 receiver tests failed' }
+} finally {
+    if (Test-Path -LiteralPath $exe) { Remove-Item -LiteralPath $exe }
+}
