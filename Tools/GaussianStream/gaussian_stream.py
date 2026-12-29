@@ -350,7 +350,7 @@ class StreamServer:
     """
 
     def __init__(self, state: MapState, bind="127.0.0.1", port=47652, *,
-                 max_clients=4, heartbeat=1.0, send_timeout=10.0):
+                 max_clients=4, heartbeat=1.0, send_timeout=10.0, announce_camera=False):
         self.state = state
         self.bind = bind
         self.port = _integer(port, 0, 65535, "port")
@@ -358,6 +358,7 @@ class StreamServer:
         if not all(math.isfinite(t) and t > 0 for t in (heartbeat, send_timeout)):
             raise ValueError("timeouts must be positive and finite")
         self._heartbeat = heartbeat
+        self._announce_camera = announce_camera
         self._send_timeout = send_timeout
         self._stop = threading.Event()
         self._lock = threading.Lock()
@@ -423,12 +424,14 @@ class StreamServer:
             conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             conn.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 256 * 1024)
             conn.settimeout(0.2)
-            heartbeat_at = time.perf_counter() + self._heartbeat
+            heartbeat_at = time.perf_counter() + (0 if self._announce_camera else self._heartbeat)
             while not self._stop.is_set():
                 # Poll in short slices so close() also wakes idle connections.
-                wait = min(0.2, self._heartbeat) if not last else min(
+                wait = min(0.2, self._heartbeat) if not last and not self._announce_camera else min(
                     0.2, max(0, heartbeat_at - time.perf_counter()))
                 packet = self.state.packet_after(last, wait)
+                if packet is None and self._announce_camera and time.perf_counter() >= heartbeat_at:
+                    packet = Packet(Kind.HEARTBEAT, Tag.NORMAL, self.state.session, 0, 0)
                 if packet is None or packet.kind == Kind.HEARTBEAT:
                     if select.select([conn], [], [], 0)[0]:
                         if conn.recv(1):

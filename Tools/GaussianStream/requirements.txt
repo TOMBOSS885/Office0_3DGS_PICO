@@ -1,0 +1,5 @@
+# CPU mapper + camera relay, tested with Python 3.12.
+# Add pyrealsense2 only on the host connected to the camera.
+numpy>=1.26,<3
+Pillow>=10
+opencv-python-headless>=4.9,<6

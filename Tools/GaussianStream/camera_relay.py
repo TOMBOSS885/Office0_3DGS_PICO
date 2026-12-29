@@ -1,0 +1,144 @@
+"""Camera-side RGB-D uplink for an optional separate mapping host."""
+from __future__ import annotations
+
+import argparse
+from contextlib import ExitStack
+from io import BytesIO
+import logging
+import math
+import socket
+import struct
+import threading
+import time
+import uuid
+
+import numpy as np
+from PIL import Image
+
+if __package__:
+    from .frame_source import Calibration, RgbdInput, ReplicaSource
+    from .rgbd_stream import RgbdServer, read_exact, read_frame
+else:
+    from frame_source import Calibration, RgbdInput, ReplicaSource
+    from rgbd_stream import RgbdServer, read_exact, read_frame
+
+# Camera uplink only: calibration once per connection, followed by GSV1 pairs.
+CALIBRATION = struct.Struct("<4sII5d")
+log = logging.getLogger("camera")
+
+
+def relay_server(calibration, bind, port, fps):
+    c = calibration
+    preamble = CALIBRATION.pack(b"GSC1", c.width, c.height, *c.intrinsics, c.units)
+    return RgbdServer(uuid.uuid4(), bind, port, fps=fps, preamble=preamble)
+
+
+class RemoteCamera:
+    """Drain a moving camera continuously. Only the latest complete sample is queued."""
+    def __init__(self, host, port):
+        self.address = (host, port)
+        self.ready = threading.Condition()
+        self.pending = self.failure = None
+        self.closing = False
+
+    def __enter__(self):
+        self.sock = socket.create_connection(self.address, timeout=5)
+        try:
+            magic, w, h, fx, fy, cx, cy, units = CALIBRATION.unpack(read_exact(self.sock, CALIBRATION.size))
+            if (magic != b"GSC1" or not all(math.isfinite(x) for x in (fx, fy, cx, cy, units))
+                    or min(fx, fy, units) <= 0 or not 1 <= min(w,h) <= 1440 or max(w,h)>2560):
+                raise ValueError("invalid upstream calibration")
+            self.calibration = Calibration((fx,fy,cx,cy), units, w,h)
+            self.thread = threading.Thread(target=self._receive, daemon=True, name="camera-input")
+            self.thread.start()
+        except BaseException:
+            self.sock.close()
+            raise
+        return self
+
+    def _receive(self):
+        session, last = None, -1
+        try:
+            while not self.closing:
+                frame = read_frame(self.sock)
+                if session is None: session = frame.session
+                if session != frame.session or self.calibration.units != frame.units_per_metre:
+                    raise ValueError("upstream camera changed, restart mapping")
+                if frame.frame_id <= last:
+                    continue
+                last = frame.frame_id
+                with self.ready:
+                    self.pending = frame
+                    self.ready.notify()
+        except Exception as exc:
+            with self.ready:
+                self.failure = exc
+                self.ready.notify()
+
+    def read(self):
+        with self.ready:
+            self.ready.wait_for(lambda: self.pending is not None or self.failure is not None)
+            if self.pending is None:
+                raise ConnectionError(f"camera link stopped: {self.failure}") from self.failure
+            frame, self.pending = self.pending, None
+        with Image.open(BytesIO(frame.rgb_jpeg)) as color, Image.open(BytesIO(frame.depth_png)) as z:
+            if color.size != (self.calibration.width, self.calibration.height):
+                raise ValueError("upstream resolution changed")
+            return RgbdInput(frame.frame_id, frame.timestamp_us, np.asarray(color.convert("RGB")),
+                             np.asarray(z, dtype=np.uint16), jpeg=frame.rgb_jpeg, png=frame.depth_png)
+
+    def __exit__(self, *exc):
+        self.closing = True
+        try: self.sock.shutdown(socket.SHUT_RDWR)
+        except OSError: pass
+        self.sock.close()
+        self.thread.join(timeout=1)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--bind", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=47651)
+    parser.add_argument("--serial")
+    parser.add_argument("--shape", nargs=2, type=int, default=(640,480))
+    parser.add_argument("--fps", type=int, default=15)
+    parser.add_argument("--rgbd-dir", help="use a Replica sequence for a hardware-free network demo")
+    args = parser.parse_args()
+    if not 1 <= args.fps <= 60:
+        parser.error("--fps must be in [1, 60]")
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    with ExitStack() as stack:
+        if args.rgbd_dir:
+            camera = ReplicaSource(args.rgbd_dir, Calibration(), dataset_pose=False)
+        else:
+            if __package__:
+                from .realsense_source import RealSenseSource
+            else:
+                from realsense_source import RealSenseSource
+            camera = stack.enter_context(RealSenseSource(*args.shape, fps=args.fps, serial=args.serial))
+        c = camera.calibration
+        # Capture is already paced by the device or playback clock. A second
+        # same-rate clock would coalesce pairs even when the network is idle.
+        server = stack.enter_context(relay_server(c, args.bind, args.port, 120))
+        log.info("GSC1 listening %s:%d  %s", args.bind, server.port, c)
+        if args.rgbd_dir:
+            while not server.connected.wait(.2):
+                pass
+        while True:
+            started = time.monotonic()
+            try: frame = camera.read()
+            except StopIteration:
+                server.flush(.5)
+                return
+            if frame.jpeg is not None:
+                server.publish(frame.frame_id, frame.timestamp_us, frame.jpeg, frame.png, c.units)
+                time.sleep(max(0, 1/args.fps-(time.monotonic()-started)))
+            else:
+                server.publish_arrays(frame.frame_id, frame.timestamp_us, frame.rgb, frame.depth, c.units)
+            if frame.frame_id % args.fps == 0:
+                log.info("capture id=%d connected=%s", frame.frame_id, server.connected.is_set())
+
+
+if __name__ == "__main__":
+    try: main()
+    except KeyboardInterrupt: pass

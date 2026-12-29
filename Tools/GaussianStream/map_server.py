@@ -1,0 +1,248 @@
+"""Shared online mapping service. Inputs: Replica, USB RealSense or a camera relay."""
+from __future__ import annotations
+
+import argparse
+from contextlib import ExitStack
+import logging
+import math
+from pathlib import Path
+import signal
+import sys
+import threading
+import time
+
+if __package__:
+    from .frame_source import Calibration, ReplicaSource, IDENTITY
+    from .gaussian_stream import MapState, StreamServer, Tag
+    from .gaussian_fusion import GaussianFusion
+    from .rgbd_stream import RgbdServer
+else:
+    from frame_source import Calibration, ReplicaSource, IDENTITY
+    from gaussian_stream import MapState, StreamServer, Tag
+    from gaussian_fusion import GaussianFusion
+    from rgbd_stream import RgbdServer
+
+log = logging.getLogger("mapping")
+
+
+def open_camera(args, stack):
+    if args.source == "realsense":
+        if __package__:
+            from .realsense_source import RealSenseSource
+        else:
+            from realsense_source import RealSenseSource
+        width, height = args.shape or (640, 480)
+        return stack.enter_context(RealSenseSource(width=width, height=height, fps=args.sensor_fps,
+                                                  serial=args.serial))
+    if args.source == "upstream":
+        if __package__:
+            from .camera_relay import RemoteCamera
+        else:
+            from camera_relay import RemoteCamera
+        if not args.camera_host:
+            raise ValueError("upstream mode requires --camera-host")
+        return stack.enter_context(RemoteCamera(args.camera_host, args.camera_port))
+    if not args.rgbd_dir:
+        raise ValueError("Office0 requires --rgbd-dir pointing to the input directory")
+    calibration = Calibration(tuple(args.intrinsics), args.depth_units, *(args.shape or (1200, 680)))
+    return ReplicaSource(args.rgbd_dir, calibration, args.start, args.frames, args.tracking == "dataset")
+
+
+class MappingPipeline:
+    """One calibrated stream, one pose provider, one map. No per-source fusion path."""
+    def __init__(self, source, state, video, args):
+        self.state, self.video = state, video
+        self.calibration = source.calibration
+        self.mapper = GaussianFusion(intrinsics=self.calibration.intrinsics, voxel_size=args.voxel_mm/1000,
+                                     stride=args.stride, max_points=args.max_points)
+        self.tracker = None
+        if args.tracking == "odometry":
+            if __package__:
+                from .odometry import RgbdOdometry
+            else:
+                from odometry import RgbdOdometry
+            self.tracker = RgbdOdometry(intrinsics=self.calibration.intrinsics)
+        self.batch = args.batch
+        self.total = getattr(source, "total", args.frames)
+        self.read = self.integrated = self.lost = self.published_points = 0
+        self.input_gaps = 0
+        self.previous_id = -1
+        self.last_good = -1
+        self.tracking = True
+
+    def publish(self):
+        blocks = self.mapper.flush()
+        if not blocks:
+            return
+        if self.state.revision == 0:
+            revision = self.state.publish_snapshot(blocks)
+        else:
+            tag = Tag.EXTEND if self.mapper.count > self.published_points else Tag.RESCAN
+            revision = self.state.publish_delta(blocks, tag)
+        self.published_points = self.mapper.count
+        log.info("map rev=%d input=%d integrated=%d points=%d changed=%d blocks=%d", revision,
+                 self.last_good, self.integrated, self.mapper.count, sum(b.count for b in blocks), len(blocks))
+
+    def process(self, frame, final):
+        if frame.frame_id <= self.previous_id:
+            raise ValueError("camera frame id did not advance")
+        if self.previous_id >= 0:
+            self.input_gaps += frame.frame_id - self.previous_id - 1
+        self.previous_id = frame.frame_id
+        self.read += 1
+        units = self.calibration.units
+        pose = self.tracker.track(frame.rgb, frame.depth, units) if self.tracker else frame.pose
+        if pose is None:
+            self.lost += 1
+            if self.tracking:
+                log.warning("tracking lost input=%d, fusion paused", frame.frame_id)
+            self.tracking = False
+        else:
+            if not self.tracking:
+                log.info("tracking recovered input=%d", frame.frame_id)
+            self.tracking = True
+            self.mapper.integrate(frame.rgb, frame.depth, pose, units)
+            self.integrated += 1
+            self.last_good = frame.frame_id
+        if final or self.state.revision == 0 or self.read % self.batch == 0:
+            self.publish()
+        # A dropped pose never freezes the operator's camera view.
+        if self.video is not None:
+            try:
+                if frame.jpeg is not None and frame.png is not None:
+                    self.video.publish(frame.frame_id, frame.timestamp_us, frame.jpeg, frame.png,
+                                       units, self.state.revision)
+                else:
+                    self.video.publish_arrays(frame.frame_id, frame.timestamp_us, frame.rgb, frame.depth,
+                                              units, self.state.revision)
+            except (ValueError, RuntimeError, OSError) as exc:
+                log.warning("preview input=%d %s", frame.frame_id, exc)
+
+    def run(self, source, fps, stop):
+        start = time.perf_counter()
+        next_log = start + 1
+        while not stop.is_set():
+            tick = time.perf_counter()
+            frame = source.read()
+            if stop.is_set():
+                return
+            final = self.total > 0 and self.read + 1 == self.total
+            self.process(frame, final)
+            now = time.perf_counter()
+            if now >= next_log or final:
+                elapsed = max(.001, now - start)
+                log.info("fusion done=%d total=%s input=%d rev=%d points=%d fps=%.2f integrated=%d lost=%d inputGaps=%d tracking=%s",
+                         self.read, self.total or "live", frame.frame_id, self.state.revision, self.mapper.count,
+                         self.read / elapsed, self.integrated, self.lost, self.input_gaps,
+                         "ok" if self.tracking else "lost")
+                next_log = now + 1
+            if final:
+                if not self.state.revision:
+                    raise ValueError("未生成有效高斯，请检查深度和位姿")
+                log.info("finished frames=%d rev=%d points=%d integrated=%d lost=%d inputGaps=%d seconds=%.2f",
+                         self.read, self.state.finish(), self.mapper.count, self.integrated, self.lost,
+                         self.input_gaps, now-start)
+                if self.video is not None:
+                    self.video.flush(.5)
+                return
+            stop.wait(max(0, 1/fps - (now-tick)))
+
+
+def serve(args, stop):
+    if not (1 <= args.max_points <= 4_000_000 and 1 <= args.fps <= 60 and
+            1 <= args.batch <= 120 and 2 <= args.stride <= 40 and 5 <= args.voxel_mm <= 100 and
+            args.start >= 0 and args.frames >= 0 and math.isfinite(args.depth_units) and args.depth_units > 0):
+        raise ValueError("无效的点数、采集、标定或建图参数")
+    if args.shape and (min(args.shape) < 3 or max(args.shape) > 4096):
+        raise ValueError("unsupported resolution")
+    args.tracking = args.tracking or ("dataset" if args.source == "office0" else "odometry")
+    if args.source != "office0" and args.tracking == "dataset":
+        raise ValueError("dataset poses only exist in Office0")
+    with ExitStack() as stack:
+        # Start finite playback only after a viewer has connected. A real device
+        # can keep mapping across viewer disconnects. Rejoin gets a full snapshot.
+        source = open_camera(args, stack) if args.source == "office0" else None
+        state = MapState(source.placement if source else IDENTITY, max_points=args.max_points)
+        server = stack.enter_context(StreamServer(state, args.bind, args.port, announce_camera=not args.no_preview))
+        print(f"READY {server.port}", flush=True)
+        video = None
+        if not args.no_preview:
+            try:
+                video = stack.enter_context(RgbdServer(state.session, args.bind, args.preview_port, fps=args.preview_fps))
+                print(f"VIDEO_READY {video.port} {state.session.hex}", flush=True)
+            except (OSError,ValueError) as exc:
+                log.warning("RGB-D preview disabled: %s", exc)
+        log.info("listen bind=%s port=%d session=%s", args.bind, server.port, state.session.hex)
+        log.info("source=%s pose=%s fps=%d batch=%d stride=%d voxel_mm=%d max_points=%d",
+                 args.source, args.tracking, args.fps, args.batch, args.stride, args.voxel_mm, args.max_points)
+        if source is not None or args.frames:
+            while not server.connected.wait(.1):
+                if stop.is_set(): return
+        if source is None:
+            source = open_camera(args, stack)
+        log.info("calibration=%s", source.calibration)
+        pipeline = MappingPipeline(source, state, video, args)
+        pipeline.run(source, args.fps, stop)
+        if stop.is_set(): return
+        while not stop.wait(.25):
+            pass
+
+
+def monitor(stop):
+    try:
+        while line := sys.stdin.buffer.raw.readline(128):
+            if line.strip() == b"stop":
+                break
+    except OSError:
+        pass
+    finally:
+        stop.set()
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--source", choices=("office0", "realsense", "upstream"), default="office0")
+    parser.add_argument("--rgbd-dir", type=Path)
+    parser.add_argument("--tracking", choices=("dataset", "odometry"), help="Default: dataset for Office0, odometry for live RGB-D")
+    parser.add_argument("--serial", help="optional RealSense serial")
+    parser.add_argument("--sensor-fps", type=int, default=30)
+    parser.add_argument("--camera-host", help="camera_relay.py host for upstream mode")
+    parser.add_argument("--camera-port", type=int, default=47651)
+    parser.add_argument("--bind", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=47652)
+    parser.add_argument("--preview-port", type=int, default=47653)
+    parser.add_argument("--no-preview", action="store_true")
+    parser.add_argument("--preview-fps", type=int, default=12)
+    parser.add_argument("--fps", type=int, default=12)
+    parser.add_argument("--batch", type=int, default=12)
+    parser.add_argument("--frames", type=int, default=0, help="0 processes the whole sequence")
+    parser.add_argument("--start", type=int, default=0)
+    parser.add_argument("--stride", type=int, default=7)
+    parser.add_argument("--voxel-mm", type=int, default=16)
+    parser.add_argument("--max-points", type=int, default=1_000_000)
+    parser.add_argument("--intrinsics", nargs=4, type=float, default=Calibration.intrinsics)
+    parser.add_argument("--shape", nargs=2, type=int, help="width height, default Office0 1200 680 or RealSense 640 480")
+    parser.add_argument("--depth-units", type=float, default=6553.5)
+    parser.add_argument("--managed", action="store_true")
+    args = parser.parse_args(argv)
+    logging.basicConfig(stream=sys.stdout, level=logging.INFO,
+                        format="%(asctime)s.%(msecs)03d %(levelname)s %(message)s",
+                        datefmt="%Y-%m-%dT%H:%M:%S")
+    stop = threading.Event()
+    if args.managed:
+        threading.Thread(target=monitor, args=(stop,), daemon=True).start()
+    signal.signal(signal.SIGTERM, lambda *_: stop.set())
+    try:
+        serve(args, stop)
+    except (KeyboardInterrupt, InterruptedError):
+        log.info("cancelled")
+    except Exception as exc:
+        log.error("mapping failed: %s", exc, exc_info=True)
+        return 1
+    finally:
+        log.info("stopped")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
