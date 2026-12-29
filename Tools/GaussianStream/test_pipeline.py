@@ -2,6 +2,7 @@
 from contextlib import ExitStack
 from importlib.util import find_spec
 import os
+import struct
 from types import SimpleNamespace
 import unittest
 
@@ -36,7 +37,7 @@ class PipelineTests(unittest.TestCase):
             relay = use(relay_server(src.calibration, "127.0.0.1", 0, 60))
             remote = use(RemoteCamera("127.0.0.1", relay.port))
             self.assertEqual(remote.calibration, src.calibration)
-            maps = use(StreamServer(state, port=0, announce_camera=True))
+            maps = use(StreamServer(state, port=0, announce_camera=True, protocol="gsp2"))
             video = use(RgbdServer(state.session, port=0, fps=60))
             client = use(connect(maps))
             reader = use(client.makefile("rb"))
@@ -44,12 +45,14 @@ class PipelineTests(unittest.TestCase):
             mapping = MappingPipeline(remote, state, video, opts)
             counts = {}
 
-            def packet(kind):
+            def packet(kind, source=None):
                 while True:
-                    (got, _, session, rev, _), data, _ = receive(reader)
+                    (got, _, session, rev, _), data, body = receive(reader)
                     self.assertEqual(session, state.session.bytes)
                     if got != Kind.HEARTBEAT:
                         self.assertEqual((got, rev), (kind, state.revision))
+                        if source is not None:
+                            self.assertEqual(struct.unpack_from("<QQ", body), source)
                         return data
 
             for i in range(opts.frames):
@@ -67,7 +70,7 @@ class PipelineTests(unittest.TestCase):
                                  (state.session, frame_id, state.revision, photo.timestamp_us))
                 self.assertEqual((pair.rgb_jpeg, pair.depth_png), (photo.jpeg, photo.png))
                 if state.revision > prior:
-                    delta = packet(Kind.DELTA if prior else Kind.SNAPSHOT)
+                    delta = packet(Kind.DELTA if prior else Kind.SNAPSHOT, (pair.frame_id, pair.timestamp_us))
                     counts.update({k: n for k, (n, _) in delta.items()})
                     self.assertEqual(sum(counts.values()), mapping.mapper.count)
             state.finish()

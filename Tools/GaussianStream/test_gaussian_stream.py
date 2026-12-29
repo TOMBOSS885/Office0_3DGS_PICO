@@ -1,5 +1,6 @@
 """Run from the project root with py -3.12 -B -m unittest discover -s Tools/GaussianStream -v."""
 
+import io
 import math
 import socket
 import struct
@@ -42,22 +43,38 @@ def receive(reader):
     """Independent client, including size checks and split TCP reads."""
     header = struct.unpack("<4sHH16sIIII", read_exact(reader, 40))
     magic, kind, tag, session, rev, base, count, size = header
-    if magic != b"GSP1" or not (1 <= rev <= 0x7fffffff or (kind == 4 and rev == 0)) or tag > 3:
+    if magic not in (b"GSP1", b"GSP2") or not (1 <= rev <= 0x7fffffff or (kind == 4 and rev == 0)) or tag > 3:
         raise ValueError(header)
-    if kind not in (1, 2, 3, 4) or base != {1: 0, 2: rev-1, 3: rev, 4: rev}[kind]:
+    v2 = magic == b"GSP2"
+    if kind == 2 and v2:
+        if not 0 < base < rev:
+            raise ValueError(header)
+    elif kind not in (1, 2, 3, 4) or base != {1: 0, 2: rev-1, 3: rev, 4: rev}[kind]:
         raise ValueError(header)
     if count > 65536 or size > 64 << 20 or bool(count) != (kind <= 2):
         raise ValueError(header)
     body = read_exact(reader, size)
-    offset = 60 if kind == 1 else 0
+    offset = (60 if kind == 1 else 0) + (20 if v2 and count else 0)
     blocks = {}
     for _ in range(count):
         key, n = struct.unpack_from("<II", body, offset)
-        if key in blocks or (kind == 1 and not n):
+        compact = v2 and n >= 2**31
+        if compact:
+            n -= 2**31
+        if key in blocks or ((kind == 1 or compact) and not n):
             raise ValueError("invalid block")
         offset += 8
-        blocks[key] = (n, memoryview(body)[offset:offset+88*n])
-        offset += 88 * n
+        if compact:
+            dc = np.frombuffer(body, "<u2", n*10, offset+16*n).reshape(n,10)
+            packed = np.zeros((n,36), "<u2")
+            packed[:, :9], packed[:,34] = dc[:, :9], dc[:,9]
+            blocks[key] = (n, body[offset:offset+16*n] + packed.tobytes())
+            offset += 36 * n
+        else:
+            blocks[key] = (n, memoryview(body)[offset:offset+88*n])
+            offset += 88 * n
+    if v2 and count and struct.unpack_from("<I", body, 16)[0] != sum(n for n, _ in blocks.values()):
+        raise ValueError("invalid point count")
     if offset != size:
         raise ValueError("bad payload size")
     return (kind, tag, session, rev, base), blocks, body
@@ -68,6 +85,28 @@ def connect(server):
 
 
 class PackingTests(unittest.TestCase):
+    def test_lossless_profiles_raw_and_constant_blocks(self):
+        state = gs.MapState(POSE)
+        values = np.zeros((3, 36), "<f2")
+        values[:, 34] = [.5, .25, 1]
+        values[0, 23] = .125
+        values[1, 33] = -0.
+        centers = np.array([[1., 2., 3., .25]], "<f4")
+        mixed = [gs.Block(i, centers, v[None,:]) for i,v in enumerate(values)]
+        self.assertEqual([b.dc_only for b in mixed], [False,False,True])
+        state.publish_snapshot(mixed, source=(123, 123456789))
+        pkt = state.packet_after(0)
+        raw = b"".join(pkt.chunks())
+        small = b"".join(pkt.chunks("gsp2"))
+        self.assertEqual(len(raw)-len(small), 52-20)
+        self.assertEqual(receive(io.BytesIO(raw))[:2], receive(io.BytesIO(small))[:2])
+        self.assertEqual(struct.unpack_from("<QQI", small, 40), (123,123456789,3))
+        with self.assertRaises(ValueError):
+            state.publish_delta([mixed[0]], source=(-1,42))
+        self.assertEqual(state.revision,1)
+        with self.assertRaises(ValueError):
+            gs.StreamServer(state, protocol="bad")
+
     def test_covariance_rotation_order_and_sh(self):
         # 45 degrees around z, scales 2, 1, 0.5. Covariance xy must be positive.
         q = [[2 * math.cos(math.pi/8), 0, 0, 2 * math.sin(math.pi/8)]]
@@ -124,6 +163,19 @@ class PackingTests(unittest.TestCase):
 
 
 class StateTests(unittest.TestCase):
+    def test_cumulative_delta_deletes_readd_and_snapshot_boundary(self):
+        state = gs.MapState(POSE)
+        state.publish_snapshot([block(1), block(2), block(3), block(4)])
+        state.publish_delta([gs.Block.delete(2), gs.Block.delete(3), block(5)])
+        state.publish_delta([block(2, value=20), gs.Block.delete(5), block(6)], source=(20,400))
+        pkt = state.packet_after(1, known={1,2,3,4})
+        self.assertEqual((pkt.kind,pkt.base_revision,pkt.revision,pkt.source),(2,1,3,(20,400)))
+        self.assertEqual({b.block_id:b.count for b in pkt.blocks}, {2:1,3:0,6:1})
+        self.assertEqual(state.packet_after(1).kind, 1)
+        state.publish_snapshot([block(1),block(2)])
+        state.publish_delta([block(2, value=30)])
+        self.assertEqual(state.packet_after(3,known={1,2,4,6}).kind,1)
+
     def test_atomic_reject_and_recovery(self):
         s = gs.MapState(POSE, max_points=2)
         self.assertIsNone(s.packet_after(0))
@@ -177,6 +229,33 @@ class StateTests(unittest.TestCase):
 
 
 class TransportTests(unittest.TestCase):
+    def test_slow_gsp2_viewer_recovers_without_resending_unchanged_geometry(self):
+        state = gs.MapState(POSE)
+        state.publish_snapshot([block(8, n=50000),block(1),block(2)])
+        with gs.StreamServer(state, port=0, protocol="gsp2") as server, socket.socket() as slow:
+            slow.setsockopt(socket.SOL_SOCKET,socket.SO_RCVBUF,32768)
+            slow.settimeout(5)
+            slow.connect(("127.0.0.1",server.port))
+            self.assertEqual(slow.recv(1,socket.MSG_PEEK), b"G")
+            state.publish_delta([gs.Block.delete(2),block(3)])
+            for i in range(3,8):
+                state.publish_delta([block(1,value=i)],source=(i,100*i))
+            state.finish()
+            with slow.makefile("rb") as reader:
+                self.assertEqual(receive(reader)[0][3:],(1,0))
+                header, changes, body = receive(reader)
+                self.assertEqual(header,(2,0,state.session.bytes,7,1))
+                self.assertEqual({k:v[0] for k,v in changes.items()},{1:1,2:0,3:1})
+                self.assertEqual(struct.unpack_from("<f", changes[1][1])[0],7)
+                self.assertEqual(len(body)+40,156)
+                self.assertEqual(receive(reader)[0][0],3)
+            with connect(server) as late, late.makefile("rb") as reader:
+                header, blocks, body = receive(reader)
+                self.assertEqual(header,(1,0,state.session.bytes,7,0))
+                self.assertEqual(set(blocks), {1,3,8})
+                self.assertEqual(struct.unpack_from("<QQ", body), (7,700))
+                self.assertEqual(receive(reader)[0][0],3)
+
     def test_heartbeat_delete_reconnect_and_finish(self):
         state = gs.MapState(POSE)
         sid = state.session.bytes

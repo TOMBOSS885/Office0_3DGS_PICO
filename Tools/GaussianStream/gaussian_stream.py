@@ -1,9 +1,9 @@
-"""GSP1 publisher for Python 3.12+ and NumPy. No PLY, simulator or engine required.
+"""GSP1/GSP2 publisher for Python 3.12+ and NumPy. No PLY or engine required.
 
     pose = Pose(translation, forward, up, eye, look)  # five xyz triples
     state = MapState(pose)                          # new UUID per mapping run
-    with StreamServer(state, bind="127.0.0.1", port=47652) as server:
-        state.publish_snapshot([Block(42, centers, packed)])
+    with StreamServer(state, bind="127.0.0.1", port=47652, protocol="gsp2") as server:
+        state.publish_snapshot([Block(42, centers, packed)], source=(frame_id, timestamp_us))
         state.publish_delta([Block(43, more_centers, more_packed)], Tag.EXTEND)
         state.publish_delta([Block.delete(42)], Tag.CORRECT, base_revision=2)
         state.finish()
@@ -14,7 +14,7 @@ Build blocks on the mapper's export worker. Block copies the input once into
 immutable wire storage. Publish commits only references and metadata, never
 waits for readers, serializes the whole map, or does socket I/O. Each reader
 holds at most one in-flight packet. A reader missing a delta gets the latest
-snapshot. A successful send means accepted by TCP, not decoded or displayed.
+snapshot or a combined GSP2 delta. Successful TCP writes do not imply display.
 Use a new MapState and listener for the next run. Bind only on trusted networks.
 """
 
@@ -37,6 +37,9 @@ import numpy as np
 
 
 HEADER = struct.Struct("<4sHH16sIIII")
+TRACE = struct.Struct("<QQI")  # GSP2 updates only: last integrated frame, timestamp, total changed points
+UNKNOWN = (1 << 64) - 1
+DC_FLAG = 1 << 31
 POSE = struct.Struct("<15f")
 BLOCK_HEADER = struct.Struct("<II")
 POINT_BYTES = 4 * 4 + 36 * 2
@@ -108,18 +111,21 @@ class Block:
     centers[n,4] = raw xyz (right, down, forward, metres) and alpha in [0,1].
     packed[n,36] = normalized covariance xx xy xz yy yz zz, 9 coefficient-
     major RGB triples, 0, sqrt(max diagonal covariance), 0. See pack_gaussians.
+    dc_only=True accepts [n,10]: covariance, constant RGB and covariance scale.
     """
 
     block_id: int
     count: int
-    wire: bytes = field(repr=False)
+    encoded: bytes = field(repr=False)
+    dc_only: bool
 
-    def __init__(self, block_id: int, centers, packed):
+    def __init__(self, block_id: int, centers, packed, *, dc_only=False):
         block_id = _integer(block_id, 0, UINT32_MAX, "block_id")
         c = np.ascontiguousarray(centers, dtype="<f4")
         p = np.ascontiguousarray(packed, dtype="<f2")
-        if c.ndim != 2 or c.shape[1] != 4 or p.shape != (len(c), 36):
-            raise ValueError("expected centers[n,4] and packed[n,36]")
+        columns = 10 if dc_only else 36
+        if c.ndim != 2 or c.shape[1] != 4 or p.shape != (len(c), columns):
+            raise ValueError(f"expected centers[n,4] and packed[n,{columns}]")
         n = len(c)
         if BLOCK_HEADER.size + n * POINT_BYTES > UINT32_MAX:
             raise ValueError("block exceeds protocol size")
@@ -129,12 +135,34 @@ class Block:
             raise ValueError("alpha must be in [0,1]")
         if (np.abs(p[:, :6]) > 1).any() or (p[:, [0, 3, 5]] < 0).any():
             raise ValueError("invalid normalized covariance")
-        if p[:, 33].any() or p[:, 35].any() or (p[:, 34] < 0).any():
-            raise ValueError("expected SH2 tail 0, nonnegative unit, 0")
-        data = b"".join((BLOCK_HEADER.pack(block_id, n), c, p))
+        if dc_only:
+            if not n or (p[:, 9] < 0).any():
+                raise ValueError("expected nonempty constant-color block with nonnegative unit")
+        else:
+            if p[:, 33].any() or p[:, 35].any() or (p[:, 34] < 0).any():
+                raise ValueError("expected SH2 tail 0, nonnegative unit, 0")
+            # Test bits, not numerical equality. Preserve even signed zeros.
+            words = p.view("<u2")
+            if n and not words[:, 9:34].any() and not words[:, 35].any():
+                dc_only = True
+                p = np.column_stack((p[:, :9], p[:, 34]))
+        data = b"".join((BLOCK_HEADER.pack(block_id, n | (DC_FLAG if dc_only else 0)), c, p))
         object.__setattr__(self, "block_id", block_id)
         object.__setattr__(self, "count", n)
-        object.__setattr__(self, "wire", data)
+        object.__setattr__(self, "encoded", data)
+        object.__setattr__(self, "dc_only", dc_only)
+
+    @property
+    def wire(self) -> bytes:
+        """Expand only on a legacy GSP1 connection. Never cache two full maps."""
+        if not self.dc_only:
+            return self.encoded
+        n = self.count
+        data = memoryview(self.encoded)
+        small = np.frombuffer(data, "<u2", offset=8 + n*16).reshape(n, 10)
+        full = np.zeros((n, 36), "<u2")
+        full[:, :9], full[:, 34] = small[:, :9], small[:, 9]
+        return b"".join((BLOCK_HEADER.pack(self.block_id, n), data[8:8+n*16], full))
 
     @classmethod
     def delete(cls, block_id: int) -> Block:
@@ -203,18 +231,37 @@ class Packet:
     base_revision: int
     blocks: tuple[Block, ...] = ()
     pose: bytes = b""
+    source: tuple[int, int] = (UNKNOWN, UNKNOWN)
 
     @property
     def payload_bytes(self):
-        return len(self.pose) + sum(len(b.wire) for b in self.blocks)
+        return len(self.pose) + sum(8 + b.count * POINT_BYTES for b in self.blocks)
 
-    def chunks(self):
-        yield HEADER.pack(b"GSP1", self.kind, self.tag, self.session.bytes,
-                          self.revision, self.base_revision, len(self.blocks), self.payload_bytes)
+    def chunks(self, protocol="gsp1"):
+        if protocol not in ("gsp1", "gsp2"):
+            raise ValueError("protocol must be gsp1 or gsp2")
+        v2 = protocol == "gsp2"
+        trace = TRACE.pack(*self.source, sum(b.count for b in self.blocks)) if v2 and self.blocks else b""
+        size = len(trace) + len(self.pose) + sum(len(b.encoded) for b in self.blocks) if v2 else self.payload_bytes
+        yield HEADER.pack(b"GSP2" if v2 else b"GSP1", self.kind, self.tag, self.session.bytes,
+                          self.revision, self.base_revision, len(self.blocks), size) + trace
         if self.pose:
             yield self.pose
         for block in self.blocks:
-            yield block.wire
+            yield block.encoded if v2 else block.wire
+
+
+def _batches(chunks):
+    """Amortize small writes with a bounded 64 KiB scatter/gather batch."""
+    group, size = [], 0
+    for data in chunks:
+        if group and size + len(data) > 65536:
+            yield b"".join(group)
+            group, size = [], 0
+        group.append(data)
+        size += len(data)
+    if group:
+        yield b"".join(group)
 
 
 class MapState:
@@ -236,6 +283,8 @@ class MapState:
         self._limit = _integer(max_points, 1, UINT32_MAX // POINT_BYTES, "max_points")
         self._changed = threading.Condition()
         self._map: dict[int, Block] = {}
+        self._changed_at: dict[int, int] = {}
+        self._reset_at = 0
         self._snapshot: Packet | None = None
         self._delta: Packet | None = None
         self._done = False
@@ -249,16 +298,19 @@ class MapState:
         with self._changed:
             return self._snapshot.revision if self._snapshot else 0
 
-    def publish_snapshot(self, blocks: Iterable[Block]) -> int:
-        return self._publish(blocks, Kind.SNAPSHOT, Tag.NORMAL, None)
+    def publish_snapshot(self, blocks: Iterable[Block], *, source=None) -> int:
+        return self._publish(blocks, Kind.SNAPSHOT, Tag.NORMAL, None, source)
 
     def publish_delta(self, blocks: Iterable[Block], tag: Tag = Tag.NORMAL,
-                      *, base_revision: int | None = None) -> int:
+                      *, base_revision: int | None = None, source=None) -> int:
         if base_revision is not None:
             base_revision = _integer(base_revision, 1, MAX_REVISION, "base_revision")
-        return self._publish(blocks, Kind.DELTA, Tag(tag), base_revision)
+        return self._publish(blocks, Kind.DELTA, Tag(tag), base_revision, source)
 
-    def _publish(self, blocks, kind, tag, base_revision):
+    def _publish(self, blocks, kind, tag, base_revision, source):
+        frame_id, timestamp = source if source is not None else (UNKNOWN, UNKNOWN)
+        source = (_integer(frame_id, 0, UNKNOWN, "frame_id"),
+                  _integer(timestamp, 0, UNKNOWN, "timestamp_us"))
         changes = {}
         points = 0
         for b in blocks:
@@ -296,8 +348,8 @@ class MapState:
                         del updated[key]
                     else:
                         raise ValueError(f"cannot delete missing block {key}")
-                delta = Packet(kind, tag, self.session, rev, base, tuple(changes.values()))
-                if delta.payload_bytes > UINT32_MAX:
+                delta = Packet(kind, tag, self.session, rev, base, tuple(changes.values()), source=source)
+                if delta.payload_bytes + TRACE.size > UINT32_MAX:
                     raise ValueError("delta exceeds payload size limit")
             else:
                 updated = changes
@@ -306,9 +358,18 @@ class MapState:
             if sum(b.count for b in updated.values()) > self._limit:
                 raise ValueError("map exceeds point limit")
             snapshot = Packet(Kind.SNAPSHOT, Tag.NORMAL, self.session, rev, 0,
-                              tuple(updated.values()), self._pose)
-            if snapshot.payload_bytes > UINT32_MAX:
+                              tuple(updated.values()), self._pose, source)
+            if snapshot.payload_bytes + TRACE.size > UINT32_MAX:
                 raise ValueError("snapshot exceeds payload size limit")
+            versions = self._changed_at.copy() if delta else {}
+            for key, block in changes.items():
+                if block.count:
+                    versions[key] = rev
+                else:
+                    versions.pop(key)
+            self._changed_at = versions
+            if not delta:
+                self._reset_at = rev
             self._map, self._snapshot, self._delta = updated, snapshot, delta
             self._changed.notify_all()
             return rev
@@ -321,23 +382,44 @@ class MapState:
             self._changed.notify_all()
             return self.revision
 
-    def packet_after(self, last: int, timeout: float = 0) -> Packet | None:
+    def packet_after(self, last: int, timeout: float = 0, *, known: set[int] | None = None) -> Packet | None:
         """Read one packet for this session. Start at 0. Stop at COMPLETE.
 
         Before the first publish there is no valid revision, so timeout returns
         None. Once initialized, timeout returns a heartbeat at the same revision.
+        GSP2 connections may supply IDs held at 'last' for a cumulative delta.
+        Omit 'known' for GSP1, which requires contiguous deltas.
         """
         with self._changed:
             last = _integer(last, 0, self.revision, "last")
             self._changed.wait_for(lambda: self._done or last != self.revision, timeout)
             if self._snapshot is None:
                 return None
-            if last != self.revision:
-                if self._delta and last == self._delta.base_revision:
-                    return self._delta
+            if last == self.revision:
+                kind = Kind.COMPLETE if self._done else Kind.HEARTBEAT
+                return Packet(kind, Tag.NORMAL, self.session, last, last)
+            if self._delta and last == self._delta.base_revision:
+                return self._delta
+            if known is None or last < self._reset_at:
                 return self._snapshot
-            kind = Kind.COMPLETE if self._done else Kind.HEARTBEAT
-            return Packet(kind, Tag.NORMAL, self.session, last, last)
+            # Published dictionaries are replaced, never mutated. Do the
+            # slow reader's catch-up work outside the producer's lock.
+            current, versions, snapshot = self._map, self._changed_at, self._snapshot
+
+        # 'known' includes only IDs committed on this TCP connection.
+        # A transient add+delete needs no tombstone.
+        blocks = [b for key, b in current.items() if versions[key] > last]
+        removed = known.difference(current)
+        if (len(blocks) == len(current) or
+                not 0 < len(blocks) + len(removed) <= MAX_BLOCKS):
+            return snapshot
+        # Many deletions can cost more than the unchanged part of a small map.
+        if 8 * len(removed) >= len(snapshot.pose) + sum(
+                len(b.encoded) for key, b in current.items() if versions[key] <= last):
+            return snapshot
+        blocks.extend(Block.delete(key) for key in removed)
+        return Packet(Kind.DELTA, Tag.NORMAL, self.session, snapshot.revision,
+                      last, tuple(blocks), source=snapshot.source)
 
 
 class StreamServer:
@@ -345,12 +427,16 @@ class StreamServer:
 
     Only viewer threads touch network I/O. Each has one cursor and no queue.
     We never abandon a partially sent frame on a live TCP connection. A slow
-    viewer either catches up with a full snapshot or hits the packet deadline
-    and must reconnect. There are no application-level acknowledgements.
+    viewer gets a cumulative delta (GSP2) or a snapshot. Reconnects always
+    require a snapshot. There are no application-level acknowledgements.
     """
 
     def __init__(self, state: MapState, bind="127.0.0.1", port=47652, *,
-                 max_clients=4, heartbeat=1.0, send_timeout=10.0, announce_camera=False):
+                 max_clients=4, heartbeat=1.0, send_timeout=10.0, announce_camera=False,
+                 protocol="gsp1"):
+        if protocol not in ("gsp1", "gsp2"):
+            raise ValueError("protocol must be gsp1 or gsp2")
+        self.protocol = protocol
         self.state = state
         self.bind = bind
         self.port = _integer(port, 0, 65535, "port")
@@ -419,7 +505,8 @@ class StreamServer:
     def _serve(self, conn, peer):
         last = 0
         sent = 0
-        log.info("connect peer=%s session=%s", peer, self.state.session.hex)
+        known = set() if self.protocol == "gsp2" else None
+        log.info("connect peer=%s session=%s protocol=%s", peer, self.state.session.hex, self.protocol)
         try:
             conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             conn.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 256 * 1024)
@@ -429,7 +516,7 @@ class StreamServer:
                 # Poll in short slices so close() also wakes idle connections.
                 wait = min(0.2, self._heartbeat) if not last and not self._announce_camera else min(
                     0.2, max(0, heartbeat_at - time.perf_counter()))
-                packet = self.state.packet_after(last, wait)
+                packet = self.state.packet_after(last, wait, known=known)
                 if packet is None and self._announce_camera and time.perf_counter() >= heartbeat_at:
                     packet = Packet(Kind.HEARTBEAT, Tag.NORMAL, self.state.session, 0, 0)
                 if packet is None or packet.kind == Kind.HEARTBEAT:
@@ -443,7 +530,8 @@ class StreamServer:
                 start = time.perf_counter()
                 deadline = start + self._send_timeout
                 sent = 0
-                for chunk in packet.chunks():
+                writes = 0
+                for chunk in _batches(packet.chunks(self.protocol)):
                     view = memoryview(chunk)
                     while view:
                         if self._stop.is_set():
@@ -461,15 +549,26 @@ class StreamServer:
                         if size == 0:
                             raise ConnectionError("closed while sending")
                         sent += size
+                        writes += 1
                         view = view[size:]
                 del view, chunk
                 now = time.perf_counter()
                 heartbeat_at = now + self._heartbeat
                 skipped = max(0, packet.revision - last - 1) if last else 0
+                if known is not None and packet.blocks:
+                    if packet.kind == Kind.SNAPSHOT:
+                        known.clear()
+                    for block in packet.blocks:
+                        if block.count:
+                            known.add(block.block_id)
+                        else:
+                            known.discard(block.block_id)
+                    del block
                 log.info("send peer=%s kind=%s rev=%d base=%d tag=%s blocks=%d "
-                         "bytes=%d ms=%.2f coalesced=%d", peer, packet.kind.name,
+                         "bytes=%d ms=%.2f coalesced=%d writes=%d rawBytes=%d session=%s", peer, packet.kind.name,
                          packet.revision, packet.base_revision, packet.tag.name,
-                         len(packet.blocks), sent, (now - start) * 1000, skipped)
+                         len(packet.blocks), sent, (now - start) * 1000, skipped,
+                         writes, HEADER.size + packet.payload_bytes, packet.session.hex)
                 last, complete = packet.revision, packet.kind == Kind.COMPLETE
                 del packet
                 sent = 0

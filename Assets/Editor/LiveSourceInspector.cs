@@ -101,7 +101,7 @@ internal sealed class LiveSourceInspector : Editor
             Field("host", "发送端主机");
             var port = settings.FindProperty("port");
             port.intValue = Mathf.Clamp(EditorGUILayout.DelayedIntField("TCP 端口", port.intValue), 1, 65535);
-            EditorGUILayout.LabelField("直接接收 GSP1，仅用于可信网络。不会启动模拟器。", EditorStyles.wordWrappedMiniLabel);
+            EditorGUILayout.LabelField("自动识别 GSP2 / GSP1。仅使用可信内网或 VPN。", EditorStyles.wordWrappedMiniLabel);
         }
         EditorGUILayout.Space(4);
         Field("showRgbd", "电脑显示原始 RGB-D");

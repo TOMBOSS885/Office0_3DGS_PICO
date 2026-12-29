@@ -330,7 +330,7 @@ internal static class ReceiverTests
         byte[] torn = Packet(A, 2, 5, 1, (2, 1, 12), (3, 1, 13));
         s.Send(torn.AsSpan(0, torn.Length - 1).ToArray());
         s.Drop();
-        s.Until(() => s.Lines("GSP1 retry=") == 1, "read did not notice EOF");
+        s.Until(() => s.Lines("GSP retry=") == 1, "read did not notice EOF");
         Check(r.Revision == 4 && r.Received == 1 && r.Session == A && r.Take() == null &&
               original.Centers[0] == 2 && original.Centers[4] == 3 && r.Bytes == s.Sent, "torn delta escaped");
         s.Accept();
@@ -475,7 +475,7 @@ internal static class ReceiverTests
             string session = switchSession ? B : A;
             s.Send(Packet(session, 2, 2, 2, (1, 1, -6)));
             s.Send(Packet(session, 3, 2));
-            s.Until(() => s.Lines("GSP1 complete ") == 1, "reader blocked by builder");
+            s.Until(() => s.Lines("GSP complete ") == 1, "reader blocked by builder");
             Check(r.Take() == null && r.Session == session && r.Revision == 2, "staging buffer leaked");
         }
         finally { release.Set(); }
@@ -592,7 +592,7 @@ internal static class ReceiverTests
             if (cut < 0)
             {
                 s.Drop();
-                s.Until(() => s.Lines("GSP1 retry=") == 1, "retry delay");
+                s.Until(() => s.Lines("GSP retry=") == 1, "retry delay");
             }
             else
             {
@@ -618,7 +618,7 @@ internal static class ReceiverTests
             s.Drop();
         }
         Wait(() => s.Rx.Error != null, "unbounded reconnect");
-        Check(s.Lines("GSP1 retry=") == 5 && s.Rx.Received == 0 && !s.Rx.Complete &&
+        Check(s.Lines("GSP retry=") == 5 && s.Rx.Received == 0 && !s.Rx.Complete &&
               s.Rx.Error.Contains("重连"), "wrong retry count");
         Console.WriteLine("PASS repeated EOF stops after 5 retries without progress");
     }
@@ -654,12 +654,105 @@ internal static class ReceiverTests
         Console.WriteLine("PASS configured point limit, exact fit, oversized snapshot/delta and atomic replacement");
     }
 
+    // Independent v2 fixture writer. Input uses the original full 88-byte
+    // layout. Selected blocks have only their constant color transmitted.
+    static byte[] V2(byte[] v1, int from, params uint[] compact)
+    {
+        int kind = BitConverter.ToUInt16(v1, 4), count = BitConverter.ToInt32(v1, 32);
+        using var s = new MemoryStream();
+        using var w = new BinaryWriter(s);
+        w.Write(v1, 0, 40);
+        int pos = 40, points = 0;
+        if (count != 0)
+        {
+            w.Write(1234UL); w.Write(9876543210UL); w.Write(0);
+            if (kind == 1) { w.Write(v1, pos, 60); pos += 60; }
+        }
+        for (int i = 0; i < count; ++i)
+        {
+            uint id = BitConverter.ToUInt32(v1, pos);
+            int n = BitConverter.ToInt32(v1, pos+4);
+            points += n;
+            bool dc = Array.IndexOf(compact, id) >= 0;
+            w.Write(id); w.Write(dc ? n | int.MinValue : n);
+            pos += 8;
+            w.Write(v1, pos, n*16);
+            pos += n*16;
+            for (int k = 0; k < n; k++, pos += 72)
+            {
+                w.Write(v1, pos, dc ? 18 : 72);
+                if (dc)
+                {
+                    w.Write(v1, pos+68, 2);
+                    Array.Clear(v1, pos+18, 50);
+                }
+            }
+        }
+        s.Position = 3; w.Write((byte)'2');
+        s.Position = 28; w.Write(from);
+        s.Position = 36; w.Write((int)s.Length - 40);
+        if (count > 0) { s.Position = 56; w.Write(points); }
+        return s.ToArray();
+    }
+
+    static void CompactCases()
+    {
+        var decoder = new GaussianProtocol(4, null, () => false);
+        byte[] full = Packet(A, 1, 1, 0, (1, 2, 8), (2, 1, 31));
+        var snap = V2(full, 0, 1);
+        var expected = decoder.Flatten(Decode(decoder, full), null);
+        var first = Decode(decoder, snap);
+        var dirty = decoder.Flatten(Decode(decoder, Packet(B, 1, 2, 0, (9, 3, 12))), null);
+        var got = decoder.Flatten(first, dirty);
+        Check(got.Packed.AsSpan().SequenceEqual(expected.Packed) &&
+              got.Centers.AsSpan().SequenceEqual(expected.Centers) && got.SourceFrame == 1234 &&
+              got.SourceUs == 9876543210UL, "lossless mixed SH data or source mismatch");
+        var change = V2(Packet(A, 2, 6, 3, (1, 0, 0), (3, 2, 10)), 1, 3);
+        var changed = decoder.Flatten(Decode(decoder, change, first), null);
+        Check(changed.Count == 3 && changed.Centers[0] == 31 && changed.Centers[4] == 10, "merged edit");
+        Range(changed, 0, 2, 0, 1, 1);
+        Range(changed, 1, 3, 1, 2, 6);
+        foreach (var bad in new[] {
+            Set(snap, 56, 4), Set(snap, 56, -1), Set(snap, 56, int.MaxValue),
+            Set(snap, 124, 2), Set(snap, 124, int.MinValue), Set(snap, 36, 16),
+            Set(snap, 176, 0x7c000000), Set(snap, 160, 0x7c00),
+            Set(change, 28, 2), Set(change, 28, 6), Set(change, 64, int.MinValue),
+            change.AsSpan(0, change.Length-1).ToArray() })
+        {
+            try { Decode(decoder, bad, first); throw new Exception("accepted bad GSP2"); }
+            catch (InvalidDataException) { }
+            catch (EndOfStreamException) { }
+        }
+        Check(first.Header.Revision == 1 && first.Count == 3, "bad GSP2 mutated base");
+        using var peer = new Peer();
+        peer.Send(snap, 3);
+        var f = peer.Take();
+        peer.Rx.Recycle(f);
+        peer.Send(snap, 5);
+        peer.Send(change, 7);
+        var latest = peer.Take();
+        Check(latest.Revision == 6 && latest.Count == 3 && latest.SourceFrame == 1234, "skip stale GSP2");
+        peer.Rx.Recycle(latest);
+        peer.Send(change.AsSpan(0, 64).ToArray());
+        peer.Drop();
+        peer.Accept();
+        peer.Send(V2(Packet(A, 1, 9, 0, (44, 1, 71)), 0, 44), 4);
+        peer.Send(V2(Packet(A, 3, 9), 9));
+        var final = peer.Take();
+        peer.Until(() => peer.Rx.Complete, "GSP2 complete");
+        Check(final.Revision == 9 && final.Count == 1 && final.Centers[0] == 71 && peer.Rx.Received == 3,
+              "GSP2 reconnect final");
+        peer.Rx.Recycle(final);
+        Console.WriteLine("PASS GSP2 mixed DC/SH2 exact bytes, cleared reuse, source time, malformed sizes, cumulative edits, stale and reconnect");
+    }
+
     static int Main()
     {
         try
         {
             DecodeCases();
             ConfiguredLimit();
+            CompactCases();
             CameraBeforeMap();
             Growth();
             SlowConsumer();

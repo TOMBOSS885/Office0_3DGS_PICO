@@ -120,13 +120,15 @@ def _pack(values):
     centers = np.empty((len(values), 4), "<f4")
     centers[:, :3] = values[:, :3]
     centers[:, 3] = 0.92
-    packed = np.zeros((len(values), 36), "<f2")
+    # This mapper only estimates the constant color. Encode that profile
+    # directly, leaving trained SH coefficients to external mappers.
+    packed = np.empty((len(values), 10), "<f2")
     x, y, z = values[:, 6:9].T
     a = 1.0 - 0.18**2
     cov = np.column_stack((1-a*x*x, -a*x*y, -a*x*z, 1-a*y*y, -a*y*z, 1-a*z*z))
     unit2 = np.maximum(np.maximum(cov[:, 0], cov[:, 3]), cov[:, 5])
     packed[:, :6] = cov / unit2[:, None]
-    packed[:, 34] = values[:, 9] * np.sqrt(unit2)
+    packed[:, 9] = values[:, 9] * np.sqrt(unit2)
     packed[:, 6:9] = (values[:, 3:6] / 255.0 - 0.5) / _SH0
     return centers, packed
 
@@ -306,7 +308,7 @@ class GaussianFusion:
             offset = 0
             for tile in tiles[start:end]:
                 stop = offset + len(tile.rows)
-                blocks.append(Block(tile.id, centers[offset:stop], packed[offset:stop]))
+                blocks.append(Block(tile.id, centers[offset:stop], packed[offset:stop], dc_only=True))
                 offset = stop
             start = end
         for tile in tiles:

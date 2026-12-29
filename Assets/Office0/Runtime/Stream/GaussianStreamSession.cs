@@ -19,6 +19,7 @@ namespace RoomXR
         LocalMapServer server;
         RgbdPreview preview;
         string previewIssue, summary;
+        string appliedSource;
         double finishVideoAt;
         GaussianReceiver receiver;
         GaussianFrame pending;
@@ -181,10 +182,11 @@ namespace RoomXR
                     {
                         if (newMap) { rig.Place(placement.Spawn); DrawnVersion = 0; }
                         readyAt = pending.ReadyMs;
+                        appliedSource = $"session={pending.Session} " + GaussianProtocol.Trace(pending.SourceFrame, pending.SourceUs);
                         applied++;
                         uploaded += viewer.UploadedPoints;
                         full += pending.Count;
-                        log.Receive(FormattableString.Invariant($"apply={pending.Revision} tag={pending.Tag} count={pending.Count} gpuPoints={viewer.UploadedPoints} uploadMs={Now-uploadAt:F1}"));
+                        log.Receive(FormattableString.Invariant($"apply={pending.Revision} tag={pending.Tag} count={pending.Count} gpuPoints={viewer.UploadedPoints} uploadMs={Now-uploadAt:F1} {appliedSource}"));
                         receiver.Recycle(pending);
                         pending = null;
                     }
@@ -224,7 +226,7 @@ namespace RoomXR
             DrawnVersion = viewer.LiveFrame;
             drawn++;
             double now = Now;
-            log.Receive(FormattableString.Invariant($"drawn={DrawnVersion} visible={viewer.VisibleCount} stereo={target.stereoEnabled} readyToDrawMs={now-readyAt:F1}"));
+            log.Receive(FormattableString.Invariant($"drawn={DrawnVersion} visible={viewer.VisibleCount} stereo={target.stereoEnabled} readyToDrawMs={now-readyAt:F1} {appliedSource}"));
             if (resumeAt > 0)
             {
                 log.Receive(FormattableString.Invariant($"resumeMs={now-resumeAt:F1}"));

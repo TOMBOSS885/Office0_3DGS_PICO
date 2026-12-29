@@ -68,20 +68,25 @@ class MappingPipeline:
         self.input_gaps = 0
         self.previous_id = -1
         self.last_good = -1
+        self.last_stamp = 0
         self.tracking = True
 
     def publish(self):
+        begin = time.perf_counter()
         blocks = self.mapper.flush()
         if not blocks:
             return
+        source = self.last_good, self.last_stamp
         if self.state.revision == 0:
-            revision = self.state.publish_snapshot(blocks)
+            revision = self.state.publish_snapshot(blocks, source=source)
         else:
             tag = Tag.EXTEND if self.mapper.count > self.published_points else Tag.RESCAN
-            revision = self.state.publish_delta(blocks, tag)
+            revision = self.state.publish_delta(blocks, tag, source=source)
         self.published_points = self.mapper.count
-        log.info("map rev=%d input=%d integrated=%d points=%d changed=%d blocks=%d", revision,
-                 self.last_good, self.integrated, self.mapper.count, sum(b.count for b in blocks), len(blocks))
+        log.info("map rev=%d input=%d integrated=%d points=%d changed=%d blocks=%d "
+                 "session=%s timestampUs=%d publishMs=%.2f", revision, self.last_good,
+                 self.integrated, self.mapper.count, sum(b.count for b in blocks), len(blocks),
+                 self.state.session.hex, self.last_stamp, (time.perf_counter()-begin)*1000)
 
     def process(self, frame, final):
         if frame.frame_id <= self.previous_id:
@@ -104,6 +109,7 @@ class MappingPipeline:
             self.mapper.integrate(frame.rgb, frame.depth, pose, units)
             self.integrated += 1
             self.last_good = frame.frame_id
+            self.last_stamp = frame.timestamp_us
         if final or self.state.revision == 0 or self.read % self.batch == 0:
             self.publish()
         # A dropped pose never freezes the operator's camera view.
@@ -163,7 +169,8 @@ def serve(args, stop):
         # can keep mapping across viewer disconnects. Rejoin gets a full snapshot.
         source = open_camera(args, stack) if args.source == "office0" else None
         state = MapState(source.placement if source else IDENTITY, max_points=args.max_points)
-        server = stack.enter_context(StreamServer(state, args.bind, args.port, announce_camera=not args.no_preview))
+        server = stack.enter_context(StreamServer(state, args.bind, args.port, protocol=args.protocol,
+                                                  announce_camera=not args.no_preview))
         print(f"READY {server.port}", flush=True)
         video = None
         if not args.no_preview:
@@ -172,7 +179,7 @@ def serve(args, stop):
                 print(f"VIDEO_READY {video.port} {state.session.hex}", flush=True)
             except (OSError,ValueError) as exc:
                 log.warning("RGB-D preview disabled: %s", exc)
-        log.info("listen bind=%s port=%d session=%s", args.bind, server.port, state.session.hex)
+        log.info("listen bind=%s port=%d session=%s protocol=%s", args.bind, server.port, state.session.hex, args.protocol)
         log.info("source=%s pose=%s fps=%d batch=%d stride=%d voxel_mm=%d max_points=%d",
                  args.source, args.tracking, args.fps, args.batch, args.stride, args.voxel_mm, args.max_points)
         if source is not None or args.frames:
@@ -211,6 +218,8 @@ def main(argv=None):
     parser.add_argument("--camera-port", type=int, default=47651)
     parser.add_argument("--bind", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=47652)
+    parser.add_argument("--protocol", choices=("gsp1","gsp2"), default="gsp2",
+                        help="GSP2 lossless blocks and frame IDs, or GSP1 for legacy receivers")
     parser.add_argument("--preview-port", type=int, default=47653)
     parser.add_argument("--no-preview", action="store_true")
     parser.add_argument("--preview-fps", type=int, default=12)

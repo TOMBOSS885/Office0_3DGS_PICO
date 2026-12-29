@@ -61,12 +61,12 @@ internal static class MapMonitorLines
         if (!line.StartsWith("LIVE_RX ")) return default;
         string rx = line.Substring(8);
         if (rx.StartsWith("连接 ")) return ("INFO", $"[地图接收] {rx.Split(' ')[1]}   上限 {Count(line,"limit")}");
-        if (rx.StartsWith("GSP1 connected ")) return ("OK", "[地图接收] 已连接，等待初始地图");
-        if (rx.StartsWith("GSP1 receive "))
-            return ("OK", $"[地图接收] v{V("revision")}   共 {Count(line,"points")} 点   {V("mapBlocks")} 块   合并 {V("coalesced")}");
-        if (rx.StartsWith("GSP1 retry=")) return ("WAIT", $"[地图接收] 连接中断   第 {V("retry")} 次重连");
+        if (rx.StartsWith("GSP connected ")) return ("OK", "[地图接收] 已连接，等待初始地图");
+        if (rx.StartsWith("GSP receive "))
+            return ("OK", $"[地图接收] v{V("revision")}   {Size(line)}   读 {V("payloadReadMs")} ms   解码 {V("decodeMs")} ms");
+        if (rx.StartsWith("GSP retry=")) return ("WAIT", $"[地图接收] 连接中断   第 {V("retry")} 次重连");
         if (rx.StartsWith("drawn="))
-            return ("OK", $"[绘制] v{V("drawn")}   就绪至绘制 {V("readyToDrawMs")} ms");
+            return ("OK", $"[绘制] v{V("drawn")}   纳入至帧 {V("input")}   就绪至绘制 {V("readyToDrawMs")} ms");
         if (rx.StartsWith("end="))
             return (V("end") == "error" ? "WAIT" : "INFO",
                 $"[汇总] 接收 {V("received")}   应用 {V("applied")}   绘制 {V("rendered")}   合并 {V("merged")}   替换 {V("superseded")}   {Size(line)}");

@@ -51,8 +51,8 @@ namespace RoomXR
             this.port = port;
             this.log = log;
             protocol = new GaussianProtocol(maxPoints, canAllocate, () => stopping || error != null);
-            builder = Worker(Build, "GSP1 flatten");
-            reader = Worker(Run, "GSP1 TCP");
+            builder = Worker(Build, "GSP flatten");
+            reader = Worker(Run, "GSP TCP");
             builder.Start();
             try { reader.Start(); }
             catch { Dispose(); throw; }
@@ -125,21 +125,21 @@ namespace RoomXR
             if (log == null || stopping) return;
             lock (logGate)
             {
-                try { if (!stopping) log("GSP1 " + text); }
+                try { if (!stopping) log("GSP " + text); }
                 catch (Exception) { /* A logging sink cannot terminate a receive thread. */ }
             }
         }
 
         // All deltas are applied on the reader. Coalescing only supersedes
         // presentation work; even a never-flattened map is a valid delta base.
-        void Accept(Map map, double elapsed)
+        void Accept(Map map, double elapsed, double readMs)
         {
             var h = map.Header;
             int superseded;
             int gap = session == h.Session ? h.Revision - revision - 1 : 0;
             if (session != null && session != h.Session)
             {
-                if (retired.Count >= 1024) throw new InvalidDataException("GSP1 session limit");
+                if (retired.Count >= 1024) throw new InvalidDataException("GSP session limit");
                 retired.Add(session);
             }
             lock (gate)
@@ -163,7 +163,8 @@ namespace RoomXR
                 if (requested) Monitor.PulseAll(gate);
             }
             Log($"receive {h} points={map.Count} mapBlocks={map.Blocks.Length} received={received} " +
-                $"upstreamSkipped={gap} superseded={superseded} coalesced={coalesced} payloadDecodeMs={elapsed:F2}");
+                $"upstreamSkipped={gap} superseded={superseded} coalesced={coalesced} " +
+                $"payloadReadMs={readMs:F2} decodeMs={Math.Max(0,elapsed-readMs):F2} payloadDecodeMs={elapsed:F2}");
         }
 
         void Build()
@@ -205,7 +206,7 @@ namespace RoomXR
                         if (deliver) ready = frame;
                         else Cache(frame);
                     }
-                    Log($"flatten session={frame.Session} revision={frame.Revision} tag={frame.Tag} " +
+                    Log($"flatten session={frame.Session} revision={frame.Revision} tag={frame.Tag} {Trace(frame.SourceFrame,frame.SourceUs)} " +
                         $"points={frame.Count} blocks={frame.BlockCount} current={current} deliver={deliver} " +
                         $"coalesced={coalesced} ms={frame.ReadyMs - start:F2}");
                 }
@@ -264,12 +265,12 @@ namespace RoomXR
                 }
                 if (h.Kind == Kind.Delta && h.BaseRevision != revision)
                     throw new IOException("delta gap " + h);
-                double start = NowMs;
+                double start = NowMs, beforeRead = protocol.SocketReadMs;
                 Map map;
                 try { map = protocol.ReadUpdate(stream, h, latest); }
                 catch (InvalidDataException ex) { throw new InvalidDataException($"{ex.Message} {h}", ex); }
                 catch (IOException ex) { throw new IOException($"{ex.Message} {h}", ex); }
-                Accept(map, NowMs - start);
+                Accept(map, NowMs - start, protocol.SocketReadMs - beforeRead);
                 synced = true;
             }
         }
@@ -281,7 +282,7 @@ namespace RoomXR
             for (int i = 0; !wait.WaitOne(100); i++)
             {
                 if (stopping || error != null) throw new OperationCanceledException();
-                if (i >= 39) throw new IOException("GSP1 connect timeout");
+                if (i >= 39) throw new IOException("GSP connect timeout");
             }
             tcp.EndConnect(result);
             tcp.ReceiveTimeout = 15000;
@@ -314,7 +315,7 @@ namespace RoomXR
                     {
                         if (stopping || error != null) return;
                         if (received != before) retries = 0;
-                        if (++retries > MaxRetries) throw new IOException("GSP1 重连次数已用尽 " + ex.Message);
+                        if (++retries > MaxRetries) throw new IOException("GSP 重连次数已用尽 " + ex.Message);
                         int delay = Math.Min(2000, 200 << (retries - 1));
                         status = $"正在重连 {retries}/{MaxRetries}";
                         Log($"retry={retries} delayMs={delay} session={session} revision={revision} bytes={Bytes} reason={ex.Message}");

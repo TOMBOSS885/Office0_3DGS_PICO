@@ -290,7 +290,7 @@ def show(args, feed):
             if shown == 1 or now-report >= 1:
                 if report: display_fps = (shown - previous_shown) / max(.001,now-report)
                 previous_shown, report = shown, now
-                print(f"FRAME id={frame_id} rev={rev} shown={shown} received={feed.received} "
+                print(f"FRAME id={frame_id} rev={rev} timestampUs={stamp} session={feed.session.hex} shown={shown} received={feed.received} "
                       f"fps={display_fps:.1f} size={wh[0]}x{wh[1]} bytes={feed.bytes}",flush=True)
             version = f"v{rev}" if rev else "未关联版本"
             detail.configure(text=f"帧 {frame_id:,}    {wh[0]} × {wh[1]}    {display_fps:.1f} FPS    {version}")

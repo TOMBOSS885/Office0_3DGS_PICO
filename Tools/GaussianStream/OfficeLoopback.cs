@@ -73,11 +73,14 @@ internal static class OfficeLoopback
             }
             run ??= frame.Session;
             if (frame.Session != run || frame.Revision <= v) throw new Exception("revision or session regressed");
+            ulong expected = frame.Revision == 1 ? 0 : (ulong)(4 * (frame.Revision-1) - 1);
+            if (frame.SourceFrame != expected || frame.SourceUs == ulong.MaxValue)
+                throw new Exception("mapping source does not match the RGB-D sequence");
             v = frame.Revision;
             count = frame.Count;
             total += count;
             copied += buffers[applied++ % 2].Apply(frame);
-            Receive($"apply={v} tag={frame.Tag} count={count}");
+            Receive($"apply={v} tag={frame.Tag} count={count} input={frame.SourceFrame} timestampUs={frame.SourceUs}");
             client.Recycle(frame);
             if (!paused && v >= 4)
             {
@@ -85,7 +88,7 @@ internal static class OfficeLoopback
                 Thread.Sleep(950);
             }
         }
-        if (!paused || !client.Complete || v < 5 || v != client.Revision || count < 1000 ||
+        if (!paused || !client.Complete || v != 16 || v != client.Revision || count < 1000 ||
             client.Coalesced == 0 || copied > total) throw new Exception($"final state invalid v={v} count={count} merged={client.Coalesced}");
         Console.WriteLine($"PASS Office0 TCP revision={v} count={count} bytes={client.Bytes} received={client.Received} applied={applied} merged={client.Coalesced} copies={copied}/{total} verified all active bytes after every swap. Logs: {dir}");
     }
