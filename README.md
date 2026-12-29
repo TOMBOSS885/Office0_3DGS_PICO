@@ -4,26 +4,35 @@
 
 只用键鼠时，可在 Edit → Project Settings → XR Plug-in Management → PC 选项卡关闭 Initialize XR on Startup。恢复串流时重新勾选。桌面模式在 Game 视图内拖动鼠标转头，WASD 移动，Q / E 升降，Shift 加速，滚轮前后移动，F 完整取景，R 复位，H 隐藏提示。
 
-## Office0 实时建图
+## 两个独立的地图输入组件
 
-在 **3DGS → 场景来源** 选择「实时建图 · Office0 2000 帧」后按 ▶。普通播放结束后仍可探索。要做实验，使用「完整验证并自动停止」。在 **Gaussian Scene** 的 Inspector 里可选 100 帧、速度、预设、内存和本机路径。**P** 暂停或继续输入，头显保持可探索。切回「静态 PLY 对照」后使用原出生点。
+直接打开 [Office0Stream 场景](Assets/Scenes/Office0Stream.unity)，选中 **Gaussian Scene**。在编辑模式勾选想用的组件标题，另一个输入会自动关闭。保留 **Gaussian Viewer** 启用，它负责两种输入共用的渲染、画质和交互。已有 Map、GaussianRoom 等旧场景可通过 **3DGS → 添加独立的静态和实时组件** 一次性添加，沿用原模型和对齐。该操作支持撤销，场景由你决定何时保存。
 
-[本地环境、实测基线、暂停恢复和全程验收步骤](Docs/Office0Live.md)
+| 组件 | 用法 |
+|---|---|
+| [Static Gaussian Source](Assets/Office0/Runtime/StaticGaussianSource.cs) | 选择 PLY 文件、拖入静态模型、调整轴、取景、设置出生点 |
+| [Live Gaussian Source](Assets/Office0/Runtime/LiveGaussianSource.cs) | 选择 **本机模拟 · Office0** 或 **连接发送端 · TCP**。点击 **仅电脑试播 40 秒** 可在 Game 里用键鼠看地图，点击顶部 **▶** 沿用原 XR 配置 |
+
+本机模拟使用 Python 3.12 和 NumPy。Unity 自动在本机启动模拟端，按 600 ms 间隔发送一次初始快照与 32 次空间块更新。素材是现成的 Office0 高斯模型。模拟覆盖扩图、局部补扫和修正，不需要 RGB-D、训练器或工作台。实时模式播放前 Scene 视图为空，播放后看 Game。按 **P** 冻结或恢复地图显示，接收继续。停止播放后再切换组件。
+
+**收发日志** 按钮定位本轮记录。默认自动弹出的命令行按「地图发送」「地图接收」区分两端。使用独立发送端时，发送日志在发送端电脑上。
+
+[接入真实建图器、GSP1 数据格式、双机部署和本机实测](Docs/GaussianStream.md)
 
 ## 静态 PLY 一键设置出生点
 
-1. 在编辑模式下选 **3DGS → 场景来源 → 静态 PLY 对照**，确认已加载想看的 PLY。选中 **Gaussian Scene**，勾选 **Draw In Scene View** 即可在 Scene 里看到模型。
+1. 在编辑模式下选中 **Gaussian Scene**，勾选 **Static Gaussian Source**，确认已加载想看的 PLY，勾选 **Draw In Scene View**。
 2. 在 **Scene** 透视视图中移动到期望的眼睛位置，调整朝向。点击视图上方的 **用当前 Scene 视角设置出生点**。Inspector 和 3DGS 菜单也有同名入口。
 3. **Ctrl+Z** 可以撤销本次设置。**Ctrl+S** 保存当前场景。播放后按右手柄 **A** 或桌面 **R** 复位。
 
-出生点使用 Scene 相机的世界位置与旋转，保存在当前场景的 Spawn Point。桌面还原完整朝向，PICO 使用眼睛位置和水平朝向，俯仰与侧倾由真实头部控制。视野角由各自的相机决定。点击会打开 **Anchor At Spawn**，对非预设模型还会关闭 **Auto Frame New Files**，避免播放和复位时自动拉远。此场景共用一个出生点，切换 PLY 后可重新指定。模型变换、示例对齐和实时建图的临时起点保持原样。
+出生点使用 Scene 相机的世界位置与旋转，保存在当前场景的 Spawn Point。桌面还原完整朝向，PICO 使用眼睛位置和水平朝向，俯仰与侧倾由真实头部控制。视野角由各自的相机决定。点击会打开 **Anchor At Spawn**，对非预设模型还会关闭 **Auto Frame New Files**，避免播放和复位时自动拉远。此场景共用一个出生点，切换 PLY 后可重新指定。模型变换、示例对齐和实时地图的临时起点保持原样。
 
 ## PICO 4 Pro 眼动和手柄
 
 **日常使用直接按 ▶，无需运行脚本或九点测试。** 已在本机 [Map](Assets/Scenes/Map.unity) 实测电脑渲染、USB 真眼动和手柄按键同时工作。[连接示意图、实测数据与开发接口](Docs/PicoUsbGaze.md)
 
 1. 头显打开系统眼动。在 PicoFacialBridge 里选「仅 USB（ADB）」，打开独立原生视线，关闭虚拟形象的眼动和面部输出。点击「开始」，保留后台服务。第一次按头显提示授权。设置会影响眼动数据的传输范围，请使用自己的可信电脑。
-2. 连接 USB 数据线，打开 PICO Developer Center，确认已连接，唤醒手柄。Unity 打开 Map，选中 **Gaussian Scene**，在 Inspector 顶部选择 **USB · 眼动 + 手柄**。模式按当前电脑用户和项目路径保存，换机后要重新选择。
+2. 连接 USB 数据线，打开 PICO Developer Center，确认已连接，唤醒手柄。Unity 打开 Map，选中 **Gaussian Scene**，展开 **Gaussian Viewer → PICO 串流与交互**，选择 **USB · 眼动 + 手柄**。模式按当前电脑用户和项目路径保存，换机后要重新选择。
 3. 点击 Unity 顶部 **▶**。看向柜子或地面，青圈出现中心点后按右手 **B** 或左手 **Y**。也可以对准目标扣相应手柄的食指扳机。绿色外圈表示选中。停止时点 **■**，不用时再到头显里停止桥接服务。
 4. 想用原有方式时，退出播放，选 **原版 · 头向 + 手柄**，再按 ▶。此模式不会订阅 USB 眼动。
 
@@ -35,7 +44,7 @@
 
 ### 串流实时日志
 
-Windows 原工程的 PICO Live Preview 播放时会自动打开独立命令行。可在 **Gaussian Scene → 串流时打开日志命令行** 或 **3DGS → 串流日志** 切换，选 **查看日志** 定位文件。普通 ▶ 和 30 秒限时播放共用同一检测逻辑。关闭命令行后串流继续，退出播放后窗口约 4 秒自动关闭。
+Windows 原工程的 PICO Live Preview 播放时会自动打开独立命令行。可在 **Gaussian Viewer → PICO 串流与交互 → 串流时打开日志命令行** 或 **3DGS → 串流日志** 切换，选 **查看日志** 定位文件。普通 ▶ 和 30 秒限时播放共用同一检测逻辑。关闭命令行后串流继续，退出播放后窗口约 4 秒自动关闭。
 
 绿色表示正常，黄色表示等待或需检查，青色为交互事件。重点看 **输入焦点**、**跟踪**、**USB 眼动**、**主机渲染** 和 **头显双路**。PDC 进程存在只说明程序在运行，双路统计来自头显本轮的 PSS 日志。若头显没有提供近期统计，会提示等待。切换到其他程序时 Game 可能失焦，点击 Game 画面并回中摇杆后恢复输入。
 
@@ -43,7 +52,7 @@ Windows 原工程的 PICO Live Preview 播放时会自动打开独立命令行�
 
 ### 串流选点
 
-在 [Map3450k](Assets/Scenes/Map3450k.unity) 中可直接查看已标定的 345 万点模型。打开自己的场景也可使用同一功能。连接 PDC，唤醒头显和手柄，点 Unity 的 ▶。确认 **Gaussian Scene → Gaussian Viewer → Point Interaction** 开启。PICO Live Preview 开始后自动挂载选点组件，两个手柄和标记均由原 XR 相机渲染。关闭 Preview Mirror 只关电脑镜像。
+在 [Map3450k](Assets/Scenes/Map3450k.unity) 中可直接查看已标定的 345 万点模型。打开自己的场景也可使用同一功能。连接 PDC，唤醒头显和手柄，点 Unity 的 ▶。确认 **Gaussian Scene → Gaussian Viewer → 渲染与画质 → Point Interaction** 开启。PICO Live Preview 开始后自动挂载选点组件，两个手柄和标记均由原 XR 相机渲染。关闭 Preview Mirror 只关电脑镜像。
 
 | 操作 | 效果 |
 |---|---|
@@ -101,7 +110,7 @@ Unity 6000.3.24f1、PICO Integration SDK 3.4.0、Live Preview 1.0.5、RTX 4060 L
 ## 更换文件
 
 1. 在 Unity 顶部选择「3DGS → 选择 PLY 文件并加载…」。编辑模式会将外部文件复制到 [数据目录](Assets/Office0/Data)，Play 模式只临时加载。导入期间大文件可能让编辑器暂停数秒。
-2. 也可以将单个新文件拖进 Project 面板下的 Assets。场景中只有一个 Gaussian Viewer 且 Auto Load Single Import 打开时，新模型会自动显示。对已有资源可右键选择「3DGS → 在当前场景加载」，或拖到 Gaussian Scene 的 Cloud。
+2. 也可以将单个新文件拖进 Project 面板下的 Assets。场景中只有一个 Gaussian Viewer 且 Auto Load Single Import 打开时，新模型会自动显示。对已有资源可右键选择「3DGS → 在当前场景加载」，或拖到 Static Gaussian Source 的静态模型栏。
 3. 单文件不提供可靠的地面朝向或实际单位。默认按 Flip Y 读取，其他坐标约定可改 Axis、Transform 旋转和统一缩放。完整取景后可沿视线向前移动进入室内。换文件时不沿用 Office 0 的位置标定和范围限制。
 4. 新模型调好后，关闭 Auto Frame New Files，调整 Spawn Point 的世界坐标和朝向，在 XR Origin 的 Room Navigation 里设定移动范围。可将 Staged Cloud 指定为新文件，并将 Example Alignment 置空或改为自己的对齐对象。保存场景后再次打开。
 
@@ -109,10 +118,10 @@ Unity 6000.3.24f1、PICO Integration SDK 3.4.0、Live Preview 1.0.5、RTX 4060 L
 
 ## 工程结构
 
-- [PLY 解析](Assets/Office0/Runtime/GaussianPly.cs) 与 [编辑器导入](Assets/Editor/GaussianCloudImporter.cs) 分离。运行时可调用 GaussianViewer.OpenFile(path) 读取有权限访问的本地路径，或用 Load(cloud, true) 切换已有资源。
+- [PLY 解析](Assets/Office0/Runtime/GaussianPly.cs) 与 [编辑器导入](Assets/Editor/GaussianCloudImporter.cs) 分离。运行时可调用 StaticGaussianSource 实例的 OpenFile(path) 读取有权限访问的本地路径，或用 StaticGaussianSource.UseAsset(viewer, cloud) 切换已有资源。
 - [渲染组件](Assets/Office0/Runtime/GaussianViewer.cs) 负责显存、视锥筛选和深度排序。[着色器](Assets/Office0/Shaders/OfficeGaussian.shader) 按每只眼的投影计算高斯椭圆和颜色。双眼共享中心视角的排序，近距离透明交叠可能有误差。Splat Budget 为 0 时不限制数量，非零时对可见集采样，可能有空洞。SH Degree 限制实际使用的最高阶数。
 - [移动组件](Assets/Office0/Runtime/RoomNavigation.cs) 负责桌面和 XR 输入。模型本身不提供碰撞体，当前移动范围只约束软件移动，不限制真实头部跟踪。
-- [示例标定](Tools/ExamplePose.json) 仅在首次创建示例场景时使用，已写入场景。加载新模型无需读取该文件或任何相机轨迹。
+- [示例标定](Tools/ExamplePose.json) 用于本机 Office0 模拟和示例场景标定。外部发送端自带对齐和出生点，静态 PLY 可在 Unity 中自行设置。
 - [桌面渲染验证](Evidence/room.png) 与 [另一份文件取景](Evidence/alternate-fit.png) 来自编辑器。项目包含 PICO Integration SDK 3.4.0、XRI 3.3.2、Built-in 管线和 Android PICO XR Loader。已完成本地 Android 测试构建和启动。
 
 ## PICO 4 Pro 电脑独显串流
@@ -122,7 +131,7 @@ Unity 6000.3.24f1、PICO Integration SDK 3.4.0、Live Preview 1.0.5、RTX 4060 L
 3. 点击 Unity 工具栏的 **▶**。等待模型加载，确认 PDC 进入 Streaming。Game 窗口默认显示左眼。移动控制为左摇杆平移，右摇杆转向和升降，右手 A 键复位。Windows 不使用 Android 的手势移动逻辑。
 4. 点击 **■** 结束串流。休眠或安全边界界面打断视频时，先停止 Play，完成头显提示并确认 PDC 就绪，再点 ▶。Unity 的帧率和镜像只能说明电脑正在渲染。
 
-在编辑状态下选中 **Gaussian Scene → Gaussian Viewer → PICO Live Preview · 电脑串流**。调整后下次点 ▶ 生效。
+在编辑状态下选中 **Gaussian Scene → Gaussian Viewer → 渲染与画质 → PICO Live Preview · 电脑串流**。调整后下次点 ▶ 生效。
 
 | 选项 | 默认值 | 作用 |
 |---|---|---|

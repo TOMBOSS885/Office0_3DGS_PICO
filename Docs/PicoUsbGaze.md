@@ -1,6 +1,6 @@
 # PICO 4 Pro 串流选点
 
-在原工程打开 [Map](../Assets/Scenes/Map.unity)。头显启动 PicoFacialBridge，电脑的 PICO Developer Center 显示已连接后，选择 **Gaussian Scene → USB · 眼动 + 手柄**，按 Unity 顶部 **▶**。日常播放没有时间限制，不会自动启动九点测试。
+在原工程打开 [Map](../Assets/Scenes/Map.unity)。头显启动 PicoFacialBridge，电脑的 PICO Developer Center 显示已连接后，选择 **Gaussian Scene → Gaussian Viewer → PICO 串流与交互 → USB · 眼动 + 手柄**，按 Unity 顶部 **▶**。日常播放没有时间限制，不会自动启动九点测试。
 
 ## 两路输入和一份场景
 
