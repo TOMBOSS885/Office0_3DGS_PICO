@@ -2,7 +2,9 @@
 from contextlib import ExitStack
 from importlib.util import find_spec
 import os
+import socket
 import struct
+import time
 from types import SimpleNamespace
 import unittest
 
@@ -25,6 +27,45 @@ else:
 
 
 class PipelineTests(unittest.TestCase):
+    def test_upstream_rejoin_ignores_duplicate_and_rejects_rewound_clock(self):
+        calibration = Calibration((15,15,7,7), 1000, 16,16)
+        rgb = np.zeros((16,16,3), np.uint8)
+        depth = np.full((16,16), 1500, np.uint16)
+        with relay_server(calibration, "127.0.0.1", 0, 60) as relay, \
+                RemoteCamera("127.0.0.1", relay.port) as camera:
+            relay.publish_arrays(0, 100, rgb, depth, 1000)
+            self.assertEqual(camera.read().frame_id, 0)
+            with self.assertLogs("camera","WARNING"):
+                camera.sock.shutdown(socket.SHUT_RDWR)
+                end = time.monotonic() + 3
+                while not camera.reconnects and time.monotonic() < end:
+                    time.sleep(.01)
+                self.assertEqual(camera.reconnects,1)
+            relay.publish_arrays(2, 300, rgb, depth, 1000)
+            self.assertEqual(camera.read().frame_id, 2)
+            relay.publish_arrays(3, 250, rgb, depth, 1000)
+            with self.assertRaisesRegex(ConnectionError, "timestamp regressed"):
+                camera.read()
+
+    def test_bad_depth_and_failed_tracking_never_advance_the_map_source(self):
+        state = MapState(IDENTITY)
+        opts = SimpleNamespace(voxel_mm=16, stride=7, max_points=1000, tracking="dataset", batch=4, frames=4)
+        pipeline = MappingPipeline(SimpleNamespace(calibration=Calibration()), state, None, opts)
+        photo = SimpleNamespace(rgb=np.ones((24,32,3), np.uint8), depth=np.full((24,32),4000,np.uint16),
+                                pose=np.eye(4), frame_id=0, timestamp_us=1000)
+        pipeline.process(photo, False)
+        photo.frame_id, photo.timestamp_us = 1, 2000
+        photo.rgb.fill(128)
+        pipeline.process(photo, False)
+        photo.frame_id, photo.timestamp_us = 2, 3000
+        photo.depth.fill(0)
+        pipeline.process(photo, False)
+        photo.frame_id, photo.timestamp_us, photo.pose = 3, 4000, None
+        with self.assertLogs("mapping", "WARNING"):
+            pipeline.process(photo, True)
+        self.assertEqual((pipeline.read,pipeline.integrated,pipeline.no_depth,pipeline.lost), (4,2,1,1))
+        self.assertEqual(state.packet_after(1).source,(1,2000))
+
     @unittest.skipUnless(os.environ.get("OFFICE0_INPUT") and find_spec("cv2"),
                          "set OFFICE0_INPUT and install OpenCV for the network test")
     def test_upstream_rgbd_odometry_and_dual_outputs(self):

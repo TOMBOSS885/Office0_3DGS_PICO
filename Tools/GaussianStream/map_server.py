@@ -65,7 +65,7 @@ class MappingPipeline:
         self.batch = args.batch
         self.total = getattr(source, "total", args.frames)
         self.read = self.integrated = self.lost = self.published_points = 0
-        self.input_gaps = 0
+        self.input_gaps = self.no_depth = 0
         self.previous_id = -1
         self.last_good = -1
         self.last_stamp = 0
@@ -106,10 +106,12 @@ class MappingPipeline:
             if not self.tracking:
                 log.info("tracking recovered input=%d", frame.frame_id)
             self.tracking = True
-            self.mapper.integrate(frame.rgb, frame.depth, pose, units)
-            self.integrated += 1
-            self.last_good = frame.frame_id
-            self.last_stamp = frame.timestamp_us
+            if self.mapper.integrate(frame.rgb, frame.depth, pose, units):
+                self.integrated += 1
+                self.last_good = frame.frame_id
+                self.last_stamp = frame.timestamp_us
+            else:
+                self.no_depth += 1
         if final or self.state.revision == 0 or self.read % self.batch == 0:
             self.publish()
         # A dropped pose never freezes the operator's camera view.
@@ -137,17 +139,18 @@ class MappingPipeline:
             now = time.perf_counter()
             if now >= next_log or final:
                 elapsed = max(.001, now - start)
-                log.info("fusion done=%d total=%s input=%d rev=%d points=%d fps=%.2f integrated=%d lost=%d inputGaps=%d tracking=%s",
+                log.info("fusion done=%d total=%s input=%d rev=%d points=%d fps=%.2f integrated=%d "
+                         "lost=%d noDepth=%d inputGaps=%d tracking=%s",
                          self.read, self.total or "live", frame.frame_id, self.state.revision, self.mapper.count,
-                         self.read / elapsed, self.integrated, self.lost, self.input_gaps,
+                         self.read / elapsed, self.integrated, self.lost, self.no_depth, self.input_gaps,
                          "ok" if self.tracking else "lost")
                 next_log = now + 1
             if final:
                 if not self.state.revision:
                     raise ValueError("未生成有效高斯，请检查深度和位姿")
-                log.info("finished frames=%d rev=%d points=%d integrated=%d lost=%d inputGaps=%d seconds=%.2f",
+                log.info("finished frames=%d rev=%d points=%d integrated=%d lost=%d noDepth=%d inputGaps=%d seconds=%.2f",
                          self.read, self.state.finish(), self.mapper.count, self.integrated, self.lost,
-                         self.input_gaps, now-start)
+                         self.no_depth, self.input_gaps, now-start)
                 if self.video is not None:
                     self.video.flush(.5)
                 return

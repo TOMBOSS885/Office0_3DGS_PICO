@@ -1,4 +1,4 @@
-"""Online RGB-D surfels in GSP1 format. NumPy only, single producer.
+"""Online RGB-D surfels for GSP2 and GSP1. NumPy only, single producer.
 
 Input and output axes are right, down, forward. Depth is optical Z, in
 units_per_metre. The caller supplies the metric camera-to-map transform.
@@ -185,8 +185,8 @@ class GaussianFusion:
         self._values, self._sent = values, sent
         self._weight, self._changed = weight, changed
 
-    def integrate(self, rgb, depth, camera_to_map, units_per_metre):
-        """Fuse one aligned frame. A limit error rejects the entire frame."""
+    def integrate(self, rgb, depth, camera_to_map, units_per_metre) -> bool:
+        """Return False for no usable depth. A limit error rejects the whole frame."""
         if (not isinstance(depth, np.ndarray) or not isinstance(rgb, np.ndarray)
                 or depth.ndim != 2 or depth.dtype != np.uint16 or rgb.dtype != np.uint8
                 or rgb.shape != depth.shape + (3,)):
@@ -203,7 +203,8 @@ class GaussianFusion:
         samples = _observe(rgb, depth, pose, float(units_per_metre), self.intrinsics,
                            self.stride, self.voxel_size, self._phase)
         if samples is None:
-            return
+            self._phase = (self._phase + 1) % 9
+            return False
 
         keys, slots, obs = _group(samples, self.voxel_size)
         starts = np.r_[0, np.flatnonzero(keys[1:] != keys[:-1]) + 1]
@@ -291,6 +292,7 @@ class GaussianFusion:
         self._weight[idx] = weights
         self._tiles, self._dirty, self._count = tile_index, dirty_index, total
         self._phase = (self._phase + 1) % 9
+        return True
 
     def flush(self) -> list[Block]:
         """Return full replacements for dirty tiles. A failed pack is retryable."""

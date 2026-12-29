@@ -91,7 +91,7 @@ namespace RoomXR
                 {
                     string[] parts = e.Data.Split(' ');
                     string Field(string key) => Array.Find(parts, s => s.StartsWith(key+"=", StringComparison.Ordinal))?.Substring(key.Length+1);
-                    progress = $"输入 {Field("done")} / {Field("total")}   跳号 {Field("inputGaps")}   融合 {Field("integrated")}   未跟踪 {Field("lost")}   {Field("fps")} FPS";
+                    progress = $"输入 {Field("done")}/{Field("total")}   融合 {Field("integrated")}   跳号 {Field("inputGaps")}   未跟踪 {Field("lost")}   无深度 {Field("noDepth")}   {Field("fps")} FPS";
                 }
                 if (e.Data.Contains(" ERROR mapping failed:") ||
                     e.Data.StartsWith("ValueError:", StringComparison.Ordinal) ||

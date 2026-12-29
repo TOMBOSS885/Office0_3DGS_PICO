@@ -46,7 +46,7 @@ internal static class MapMonitorLines
         if (line.StartsWith("LIVE_TX "))
         {
             if (line.Contains(" INFO listen ")) return ("OK", $"[地图发送] 监听 {V("bind")}:{V("port")}");
-            if (line.Contains(" INFO fusion ")) return (V("tracking")=="lost"?"WAIT":"OK", $"[地图] 输入 {V("done")}/{V("total")}   融合 {V("integrated")}   跳号 {V("inputGaps")}   未跟踪 {V("lost")}   {V("fps")} FPS");
+            if (line.Contains(" INFO fusion ")) return (V("tracking")=="lost"?"WAIT":"OK", $"[地图] 输入 {V("done")}/{V("total")}   融合 {V("integrated")}   跳号 {V("inputGaps")}   未跟踪 {V("lost")}   无深度 {V("noDepth")}   {V("fps")} FPS");
             if (line.Contains(" INFO send peer="))
             {
                 if (V("kind") == "HEARTBEAT") return default;

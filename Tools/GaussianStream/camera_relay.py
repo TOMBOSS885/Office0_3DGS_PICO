@@ -39,17 +39,34 @@ class RemoteCamera:
         self.address = (host, port)
         self.ready = threading.Condition()
         self.pending = self.failure = None
-        self.closing = False
+        self.closing = threading.Event()
+        self.sock = None
+        self.calibration = None
+        self.reconnects = 0
 
-    def __enter__(self):
-        self.sock = socket.create_connection(self.address, timeout=5)
+    def _connect(self):
+        sock = socket.create_connection(self.address, timeout=3)
+        self.sock = sock
         try:
-            magic, w, h, fx, fy, cx, cy, units = CALIBRATION.unpack(read_exact(self.sock, CALIBRATION.size))
+            if self.closing.is_set():
+                raise InterruptedError("camera closing")
+            sock.settimeout(5)
+            magic, w, h, fx, fy, cx, cy, units = CALIBRATION.unpack(read_exact(sock, CALIBRATION.size))
             if (magic != b"GSC1" or not all(math.isfinite(x) for x in (fx, fy, cx, cy, units))
                     or min(fx, fy, units) <= 0 or not 1 <= min(w,h) <= 1440 or max(w,h)>2560):
                 raise ValueError("invalid upstream calibration")
-            self.calibration = Calibration((fx,fy,cx,cy), units, w,h)
-            self.thread = threading.Thread(target=self._receive, daemon=True, name="camera-input")
+            calibration = Calibration((fx,fy,cx,cy), units, w,h)
+            if self.calibration is not None and calibration != self.calibration:
+                raise ValueError("upstream calibration changed, restart mapping")
+            self.calibration = calibration
+        except BaseException:
+            sock.close()
+            raise
+
+    def __enter__(self):
+        self._connect()
+        self.thread = threading.Thread(target=self._receive, daemon=True, name="camera-input")
+        try:
             self.thread.start()
         except BaseException:
             self.sock.close()
@@ -57,16 +74,41 @@ class RemoteCamera:
         return self
 
     def _receive(self):
-        session, last = None, -1
+        session, last, last_us = None, -1, -1
+        failures = 0
+        connect = False
         try:
-            while not self.closing:
-                frame = read_frame(self.sock)
-                if session is None: session = frame.session
+            while not self.closing.is_set():
+                try:
+                    if connect:
+                        self._connect()
+                        self.reconnects += 1
+                        connect = False
+                    frame = read_frame(self.sock)
+                except (EOFError, OSError) as exc:
+                    self.sock.close()
+                    if self.closing.is_set():
+                        return
+                    failures += 1
+                    if failures > 3:
+                        raise ConnectionError("camera reconnect attempts exhausted") from exc
+                    log.warning("camera retry=%d last=%d reason=%s", failures, last, exc)
+                    self.closing.wait(.25 * 2**(failures-1))
+                    connect = True
+                    continue
+                if session is None:
+                    session = frame.session
+                    log.info("camera session=%s input=%d", session.hex, frame.frame_id)
                 if session != frame.session or self.calibration.units != frame.units_per_metre:
                     raise ValueError("upstream camera changed, restart mapping")
-                if frame.frame_id <= last:
+                if frame.frame_id <= last:  # relay may resend its latest pair
                     continue
-                last = frame.frame_id
+                if frame.timestamp_us <= last_us:
+                    raise ValueError("upstream timestamp regressed, restart mapping")
+                if failures:
+                    log.info("camera recovered session=%s last=%d input=%d", session.hex, last, frame.frame_id)
+                    failures = 0
+                last, last_us = frame.frame_id, frame.timestamp_us
                 with self.ready:
                     self.pending = frame
                     self.ready.notify()
@@ -77,7 +119,7 @@ class RemoteCamera:
 
     def read(self):
         with self.ready:
-            self.ready.wait_for(lambda: self.pending is not None or self.failure is not None)
+            self.ready.wait_for(lambda: self.pending is not None or self.failure is not None or self.closing.is_set())
             if self.pending is None:
                 raise ConnectionError(f"camera link stopped: {self.failure}") from self.failure
             frame, self.pending = self.pending, None
@@ -88,11 +130,13 @@ class RemoteCamera:
                              np.asarray(z, dtype=np.uint16), jpeg=frame.rgb_jpeg, png=frame.depth_png)
 
     def __exit__(self, *exc):
-        self.closing = True
+        self.closing.set()
+        with self.ready:
+            self.ready.notify_all()
         try: self.sock.shutdown(socket.SHUT_RDWR)
         except OSError: pass
         self.sock.close()
-        self.thread.join(timeout=1)
+        self.thread.join(timeout=3.5)
 
 
 def main():

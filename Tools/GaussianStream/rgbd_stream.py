@@ -116,7 +116,7 @@ def read_frame(sock: socket.socket) -> RgbdFrame:
 
     EOFError on clean or partial EOF, OSError on transport errors (including
     TimeoutError), ValueError on malformed frames. Reconnect after any error:
-    the socket may be partway through a frame. Check session against GSP1.
+    the socket may be partway through a frame. Check session against the map.
     """
     magic, sid, number, stamp, rev, units, nj, npng = HEADER.unpack(read_exact(sock, HEADER.size))
     session = uuid.UUID(bytes=sid)
