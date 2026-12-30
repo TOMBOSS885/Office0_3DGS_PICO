@@ -34,8 +34,17 @@ def live_map_bytes(count, limit):
             (n + 255) // 256 * 256 * 72)
 
 
-def unpack_live_map(count, data, limit):
-    """Convert metric centers, activated alpha, cm² covariance and SH2 to GSP."""
+LIVE_MAP_LAYOUT = "gpsslam-live-map-v1-cm2-sh2"
+
+
+def unpack_live_map(count, data, limit, *, layout=LIVE_MAP_LAYOUT, covariance_unit="cm2"):
+    """Convert the declared GPS-SLAM LIVE_MAP layout to GSP.
+
+    The binary payload has no self-describing header. The caller must declare
+    the contract so a different trainer cannot be silently scaled by this code.
+    """
+    if layout != LIVE_MAP_LAYOUT or covariance_unit != "cm2":
+        raise ValueError(f"unsupported LIVE_MAP contract layout={layout} covariance_unit={covariance_unit}")
     expected = live_map_bytes(count, limit)
     if memoryview(data).nbytes != expected:
         raise ValueError(f"LIVE_MAP payload must contain {expected} bytes")
@@ -112,6 +121,7 @@ class TrainerBridge:
                  *source, rev, rev != before, len(centers), (time.perf_counter()-start)*1000)
         return rev
 
-    def publish_live_map(self, step, count, payload):
+    def publish_live_map(self, step, count, payload, *, layout=LIVE_MAP_LAYOUT, covariance_unit="cm2"):
         """Called after reading a complete LIVE_MAP step/count payload from stdout."""
-        return self.publish(step, *unpack_live_map(count, payload, self.state.max_points))
+        return self.publish(step, *unpack_live_map(count, payload, self.state.max_points,
+                                                  layout=layout, covariance_unit=covariance_unit))

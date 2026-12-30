@@ -15,13 +15,13 @@ if __package__:
     from .gaussian_stream import MapState, StreamServer, Kind, pack_gaussians
     from .rgbd_stream import RgbdServer, read_frame
     from .test_gaussian_stream import connect, receive
-    from .trainer_bridge import TrainerBridge, live_map_bytes, unpack_live_map
+    from .trainer_bridge import TrainerBridge, live_map_bytes, unpack_live_map, LIVE_MAP_LAYOUT
 else:
     from frame_source import Calibration, ReplicaSource, RgbdInput, IDENTITY
     from gaussian_stream import MapState, StreamServer, Kind, pack_gaussians
     from rgbd_stream import RgbdServer, read_frame
     from test_gaussian_stream import connect, receive
-    from trainer_bridge import TrainerBridge, live_map_bytes, unpack_live_map
+    from trainer_bridge import TrainerBridge, live_map_bytes, unpack_live_map, LIVE_MAP_LAYOUT
 
 
 class TrainerTests(unittest.TestCase):
@@ -66,6 +66,10 @@ class TrainerTests(unittest.TestCase):
             bad[0,index] = value
             with self.assertRaises(ValueError):
                 unpack_live_map(1,c.tobytes()+bad.tobytes(),1)
+        with self.assertRaises(ValueError):
+            unpack_live_map(1, raw, 1, covariance_unit="m2")
+        with self.assertRaises(ValueError):
+            unpack_live_map(1, raw, 1, layout="other")
 
     def test_older_training_step_retains_capture_metadata_and_sh(self):
         with ExitStack() as stack:

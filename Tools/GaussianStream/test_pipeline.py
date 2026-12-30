@@ -49,6 +49,21 @@ class PipelineTests(unittest.TestCase):
                     with self.assertRaisesRegex(ConnectionError, "upstream .* changed"):
                         camera.read()
 
+    def test_upstream_bad_image_retries_then_recovers(self):
+        calibration = Calibration((15,15,7,7), 1000, 16,16)
+        rgb = np.zeros((16,16,3), np.uint8)
+        depth = np.full((16,16), 1500, np.uint16)
+        with relay_server(calibration,"127.0.0.1",0,60) as relay, \
+                RemoteCamera("127.0.0.1",relay.port) as camera:
+            relay.publish_arrays(0,100,rgb,depth,1000)
+            self.assertEqual(camera.read().frame_id,0)
+            # Corrupt only the next complete pair at the wire boundary.
+            with camera.ready:
+                camera.sock.sendall(b"GSV1" + b"bad")
+            relay.publish_arrays(1,200,rgb,depth,1000)
+            self.assertEqual(camera.read().frame_id,1)
+            self.assertGreaterEqual(camera.reconnects,1)
+
     def test_upstream_rejoin_ignores_duplicate_and_rejects_rewound_clock(self):
         calibration = Calibration((15,15,7,7), 1000, 16,16)
         rgb = np.zeros((16,16,3), np.uint8)

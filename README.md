@@ -10,14 +10,16 @@
 
 | 组件 | 用法 |
 |---|---|
-| [Static Gaussian Source](Assets/Office0/Runtime/StaticGaussianSource.cs) | 选择 PLY 文件、拖入静态模型、调整轴、取景、设置出生点 |
-| [Live Gaussian Source](Assets/Office0/Runtime/LiveGaussianSource.cs) | 选择 **本机模拟 · Office0** 或 **连接发送端 · TCP**。点击 **仅电脑试播 40 秒** 可在 Game 里用键鼠看地图，点击顶部 **▶** 沿用原 XR 配置 |
+| [Static Gaussian Source](Assets/Office0/Runtime/StaticGaussianSource.cs) | 选择 PLY 文件、拖入静态模型、调整轴、取景、设置出生点。静态加载上限默认 400 万，资产导入器的 Vertex Limit 另计 |
+| [Live Gaussian Source](Assets/Office0/Runtime/LiveGaussianSource.cs) | 选 **本机建图 · Office0 RGB-D**、**本机建图 · RealSense USB** 或 **连接发送端 · TCP**。接收上限默认 100 万。可独立打开电脑 RGB-D 窗口 |
 
-本机模拟使用 Python 3.12 和 NumPy。Unity 自动在本机启动模拟端，按 600 ms 间隔发送一次初始快照与 32 次空间块更新。素材是现成的 Office0 高斯模型。模拟覆盖扩图、局部补扫和修正，不需要 RGB-D、训练器或工作台。实时模式播放前 Scene 视图为空，播放后看 Game。按 **P** 冻结或恢复地图显示，接收继续。停止播放后再切换组件。
+**本机演示**　选择含 `camera` 和 `depth` 的 Office0 输入目录，保持帧数为 0。展开「在线表面融合」选「均衡」，点击 **电脑演示 · 不启动头显**。要串流到 PICO，连接 PDC 后用顶部 **▶**。输入从逐帧 RGB-D 开始，实时地图不读取 PLY。默认用数据集位姿，勾选「用 RGB-D 估计位姿」即可改用与真机相同的里程计。内置算法融合几何和颜色，未执行多视角梯度训练。精度档位、旧训练模型的差异见 [Office0 画质记录](Docs/Office0Quality.md)。
 
-**收发日志** 按钮定位本轮记录。默认自动弹出的命令行按「地图发送」「地图接收」区分两端。使用独立发送端时，发送日志在发送端电脑上。
+**远端演示**　[部署手册与实测](Docs/GaussianStream.md) 包含机载中继、相机直连、外部 GPU 训练器和双机参数。建图主机运行 `Tools/GaussianStream/map_server.py`，Unity 选择 TCP，填写主机地址与地图端口 47652，勾选「电脑显示原始 RGB-D」并使用视频端口 47653。机器狗端可另运行 `camera_relay.py`。地图默认使用 GSP2，Unity 也可自动接收 GSP1。旧版接收器可在建图端加 `--protocol gsp1`。用可信内网或 VPN。
 
-[接入真实建图器、GSP1 数据格式、双机部署和本机实测](Docs/GaussianStream.md)
+**操作与日志**　实时模式在 Play 后看 Game。按 **P** 冻结或恢复地图显示，接收继续。末图可继续浏览，停止播放后切换输入。静态和实时各自显示上限、实际点数和可见数。实时的「收发日志」打开本轮 `Logs/GaussianStreams`。外部服务器日志在建图电脑上。
+
+**接入自己的建图器**　有稳定块 ID 时调用 [MapState](Tools/GaussianStream/gaussian_stream.py) 的快照、增量和删除接口。只有整图数组时用 [FullMapPublisher](Tools/GaussianStream/full_map.py) 差分。两种方式都用同一 [RGB-D 视频服务](Tools/GaussianStream/rgbd_stream.py)。项目根目录执行 `py -3.12 -B Tools/GaussianStream/package_server.py` 可生成 `Builds/GaussianStream-Server.zip`。
 
 ## 静态 PLY 一键设置出生点
 
@@ -44,11 +46,9 @@
 
 ### 串流实时日志
 
-Windows 原工程的 PICO Live Preview 播放时会自动打开独立命令行。可在 **Gaussian Viewer → PICO 串流与交互 → 串流时打开日志命令行** 或 **3DGS → 串流日志** 切换，选 **查看日志** 定位文件。普通 ▶ 和 30 秒限时播放共用同一检测逻辑。关闭命令行后串流继续，退出播放后窗口约 4 秒自动关闭。
+Windows 原工程的 PICO Live Preview 播放时可自动打开独立命令行。可在 **Gaussian Viewer → PICO 串流与交互 → 串流时打开日志命令行** 切换，选 **查看日志** 定位文件。普通 ▶ 和验证入口共用同一检测逻辑。关闭命令行后串流继续，退出播放后窗口约 4 秒自动关闭。
 
-绿色表示正常，黄色表示等待或需检查，青色为交互事件。重点看 **输入焦点**、**跟踪**、**USB 眼动**、**主机渲染** 和 **头显双路**。PDC 进程存在只说明程序在运行，双路统计来自头显本轮的 PSS 日志。若头显没有提供近期统计，会提示等待。切换到其他程序时 Game 可能失焦，点击 Game 画面并回中摇杆后恢复输入。
-
-记录保存在项目的 `Logs/LiveSessions`，每次播放单独命名。`.host` 是 Unity 侧的状态，`.log` 是命令行合并的主机及设备状态。未开启命令行时只保留主机记录。记录包含按键、命中来源、转向帧数和转角总量，不包含原始注视方向、选点坐标、设备序列号或整份系统日志。[更多说明](Docs/PicoUsbGaze.md)
+记录保存在项目的 `Logs/LiveSessions`，每次播放单独命名。实时建图收发细节保存在 `Logs/GaussianStreams`，外部服务使用其自己的标准输出或重定向日志。`.host` 是 Unity 侧的状态，`.log` 是命令行合并的主机及设备状态。未开启命令行时只保留主机记录。记录包含按键、命中来源、转向帧数和转角总量，不包含原始注视方向、选点坐标、设备序列号或整份系统日志。[更多说明](Docs/PicoUsbGaze.md)
 
 ### 串流选点
 
@@ -87,7 +87,7 @@ public sealed class LocalPointReceiver : MonoBehaviour, IScenePointSink
 
 字段包括 `WorldPosition`、`ModelPosition`、`Source`、`Model` 和 `UnixMilliseconds`。ModelPosition 为反变换后的原始 PLY 坐标。来源为 LeftRay、RightRay、Eyes 或 HeadForward。清除操作只影响本地显示和 LastPoint，不会向接收方发送坐标。
 
-**验证** 在编辑模式下使用 3DGS 菜单的「验证选点（模拟手柄）」运行几何、按键边沿、重连、清除和坐标回算检查。图片只写入本机 Evidence/Points-*。串流时可选择「限时串流验证（30 秒）」检查 LIVE_POINTING、LIVE_POINTER、LIVE_POINT 和 LIVE_XR 日志。模拟验证不等于控制器、眼动或头显实测。普通 ▶ 没有 30 秒上限。
+**可选诊断** 在编辑模式下使用 3DGS 菜单的「验证选点（模拟手柄）」运行几何、按键边沿、重连、清除和坐标回算检查。图片只写入本机 Evidence/Points-*。串流时可选择「限时串流验证（30 秒）」检查 LIVE_POINTING、LIVE_POINTER、LIVE_POINT 和 LIVE_XR 日志。模拟验证不等于控制器、眼动或头显实测。普通 ▶ 没有 30 秒上限。
 
 依据包括本机官方 Skills 仓库的 3.4.0 分支、[手柄与头显映射](https://developer.picoxr.com/document/unity/input-mapping/)、[实时预览](https://developer.picoxr.com/document/unity/preview-app-scenes/)、[眼动追踪](https://developer.picoxr.com/document/unity/eye-tracking/) 和 [Unity Eyes 数据](https://docs.unity3d.com/6000.0/Documentation/ScriptReference/XR.Eyes.TryGetFixationPoint.html)。
 
@@ -121,7 +121,7 @@ Unity 6000.3.24f1、PICO Integration SDK 3.4.0、Live Preview 1.0.5、RTX 4060 L
 - [PLY 解析](Assets/Office0/Runtime/GaussianPly.cs) 与 [编辑器导入](Assets/Editor/GaussianCloudImporter.cs) 分离。运行时可调用 StaticGaussianSource 实例的 OpenFile(path) 读取有权限访问的本地路径，或用 StaticGaussianSource.UseAsset(viewer, cloud) 切换已有资源。
 - [渲染组件](Assets/Office0/Runtime/GaussianViewer.cs) 负责显存、视锥筛选和深度排序。[着色器](Assets/Office0/Shaders/OfficeGaussian.shader) 按每只眼的投影计算高斯椭圆和颜色。双眼共享中心视角的排序，近距离透明交叠可能有误差。Splat Budget 为 0 时不限制数量，非零时对可见集采样，可能有空洞。SH Degree 限制实际使用的最高阶数。
 - [移动组件](Assets/Office0/Runtime/RoomNavigation.cs) 负责桌面和 XR 输入。模型本身不提供碰撞体，当前移动范围只约束软件移动，不限制真实头部跟踪。
-- [示例标定](Tools/ExamplePose.json) 用于本机 Office0 模拟和示例场景标定。外部发送端自带对齐和出生点，静态 PLY 可在 Unity 中自行设置。
+- [示例标定](Tools/ExamplePose.json) 用于静态 Office0 示例标定。实时模式的对齐和出生点由首版地图给出。
 - [桌面渲染验证](Evidence/room.png) 与 [另一份文件取景](Evidence/alternate-fit.png) 来自编辑器。项目包含 PICO Integration SDK 3.4.0、XRI 3.3.2、Built-in 管线和 Android PICO XR Loader。已完成本地 Android 测试构建和启动。
 
 ## PICO 4 Pro 电脑独显串流
