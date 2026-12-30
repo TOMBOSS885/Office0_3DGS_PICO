@@ -22,7 +22,7 @@ function Assert-PreviewMemory {
     $ramGiB=[double]$os.FreePhysicalMemory / 1MB
     Write-Output ('Preview preflight: {0:N1} GiB commit headroom, {1:N1} GiB available RAM.' -f $commitGiB,$ramGiB)
     if($commitGiB -lt 10 -or $ramGiB -lt 5){
-        throw 'Low memory. Diagnostic Unity launch cancelled. Save work and free memory before retrying.'
+        Write-Warning 'Low memory. Continuing in warning-only mode. Actual allocation failures may still stop Unity.'
     }
 }
 Assert-PreviewMemory
@@ -75,8 +75,7 @@ if($ConfigureOnly){
         $free=[double]$os.FreeVirtualMemory/1MB
         $minimum=[Math]::Min($minimum,$free)
         if($free -lt 5 -or $os.FreePhysicalMemory -lt (3*1MB)){
-            if(!$proc.HasExited){$proc.Kill();$proc.WaitForExit()}
-            throw 'Low memory. Stopped the disposable batch test before further allocations.'
+            Write-Warning 'Low memory sampled during diagnostic. Continuing in warning-only mode.'
         }
     }
     Write-Output ('Minimum sampled commit headroom: {0:N2} GiB.' -f $minimum)

@@ -59,7 +59,7 @@ internal sealed class LiveSourceInspector : Editor
         if (settings.FindProperty("maxPoints").intValue > 3000000)
             EditorGUILayout.HelpBox("当前 GPS-SLAM 训练器最多导出 300 万个高斯。", MessageType.Warning);
         if (!PreviewMemory.CanStartMapping(out var commit, out var ram))
-            EditorGUILayout.HelpBox($"可用提交 {commit>>20} MiB，RAM {ram>>20} MiB。启动需 10 / 6 GiB 和 4 GiB 空闲显存。", MessageType.Warning);
+            EditorGUILayout.HelpBox($"可用提交 {commit>>20} MiB，RAM {ram>>20} MiB。低于建议的 10 / 6 GiB 时继续运行并输出警告。", MessageType.Warning);
     }
 
     static void DrawSource(LiveGaussianSource input)

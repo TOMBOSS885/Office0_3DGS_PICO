@@ -132,7 +132,7 @@ namespace RoomXR
         }
 
         static bool CanAllocate(long bytes) =>
-            PreviewMemory.Read(out var commit, out var ram) && PreviewMemory.Enough(commit, ram, (ulong)bytes + (256UL << 20));
+            PreviewMemory.Check("接收地图", bytes + (256L << 20));
 
         public void TogglePause()
         {

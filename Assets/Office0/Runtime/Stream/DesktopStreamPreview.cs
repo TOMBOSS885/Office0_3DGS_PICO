@@ -31,7 +31,7 @@ namespace RoomXR
                 PreviewMemory.RetireIdleWorkers();
             if (!PreviewMemory.CanStartMapping(out _, out _))
             {
-                Debug.LogWarning("桌面验证需要 10 GiB 可用提交额度和 6 GiB 可用内存。");
+                Debug.LogWarning("桌面验证的内存余量低于建议值，继续运行并输出警告。");
                 return;
             }
             SessionState.SetBool(Key, true);

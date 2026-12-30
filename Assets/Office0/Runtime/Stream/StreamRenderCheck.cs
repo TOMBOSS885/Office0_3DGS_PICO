@@ -144,10 +144,10 @@ namespace RoomXR
                 double now = EditorApplication.timeSinceStartup;
                 if (now < next) return;
                 next = now + .012;
-                if (EditorApplication.isPlayingOrWillChangePlaymode || now > deadline ||
-                    !PreviewMemory.Read(out var commit, out var ram) || commit < (10UL << 30) ||
-                    !PreviewMemory.Enough(commit, ram, 1UL << 30))
+                if (EditorApplication.isPlayingOrWillChangePlaymode || now > deadline)
                     throw new OperationCanceledException("Stream check cancelled, timed out or memory low");
+                PreviewMemory.Read(out var commit, out var ram);
+                PreviewMemory.Check("验证运行", 1L << 30);
                 minCommit = Math.Min(minCommit, commit);
                 minRam = Math.Min(minRam, ram);
                 session.Tick();

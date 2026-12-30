@@ -51,9 +51,13 @@ static class PreviewCheck
         bool ok=PreviewMemory.Read(out var commit,out var ram);
         minCommit=Math.Min(minCommit,commit);
         minRam=Math.Min(minRam,ram);
-        if(now<deadline && ok && PreviewMemory.Enough(commit,ram,512UL<<20))return;
+        if(now<deadline){
+            if(!ok || !PreviewMemory.Enough(commit,ram,512UL<<20))
+                Debug.LogWarning("LIVE_CHECK memory warning_only");
+            return;
+        }
         EditorApplication.update-=Watch;
-        Debug.Log(now<deadline?"LIVE_CHECK memory stop":"LIVE_CHECK timed stop");
+        Debug.Log("LIVE_CHECK timed stop");
         EditorApplication.ExitPlaymode();
     }
 

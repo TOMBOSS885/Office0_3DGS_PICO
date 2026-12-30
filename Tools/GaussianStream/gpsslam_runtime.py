@@ -14,6 +14,7 @@ import uuid
 log = logging.getLogger("gpsslam")
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 MIB = 1 << 20
+_last_memory_warning = 0.0
 
 
 def memory_mib():
@@ -27,15 +28,16 @@ def memory_mib():
 
 
 def check_memory(start=False, extra_bytes=0):
+    global _last_memory_warning
     commit, ram = memory_mib()
     budget = (extra_bytes + MIB - 1) // MIB
-    # Keep the startup reserve while the native trainer is active. The old
-    # 5/3 GiB runtime floor allowed the same low-commit failure that this
-    # project is explicitly protecting against.
     minimum = (10240 + budget, 6144 + budget)
     if commit < minimum[0] or ram < minimum[1]:
-        raise MemoryError(f"GPS-SLAM 内存保护：可用提交 {commit} MiB，RAM {ram} MiB，"
-                          f"需要至少 {minimum[0]} / {minimum[1]} MiB")
+        now = time.monotonic()
+        if now - _last_memory_warning >= 5.0:
+            _last_memory_warning = now
+            log.warning("GPS-SLAM memory warning: commit=%d MiB RAM=%d MiB, recommended=%d/%d MiB",
+                        commit, ram, minimum[0], minimum[1])
     return commit, ram
 
 
@@ -51,7 +53,7 @@ def preflight(device):
     log.info("gps_preflight commitMiB=%d ramMiB=%d gpu=%d freeGpuMiB=%d totalGpuMiB=%d",
              commit, ram, device, free, total)
     if free < 4096:
-        raise MemoryError(f"GPS-SLAM 启动至少需要 4096 MiB 可用显存，当前 {free} MiB")
+        log.warning("GPS-SLAM GPU memory warning: freeGpuMiB=%d, recommended=4096", free)
     return total
 
 

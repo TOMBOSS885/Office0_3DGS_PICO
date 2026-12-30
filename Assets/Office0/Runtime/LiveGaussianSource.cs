@@ -171,15 +171,17 @@ namespace RoomXR
         }
 
         double checkAt;
+        double memoryWarningAt;
         void WatchMemory()
         {
             if (EditorApplication.timeSinceStartup < checkAt) return;
             checkAt = EditorApplication.timeSinceStartup + .5;
             if (PreviewMemory.Read(out var commit, out var ram) && PreviewMemory.Enough(commit, ram, 256UL << 20))
                 return;
-            Debug.LogWarning("LIVE_RX safety=low_memory");
-            Stop();
-            EditorApplication.ExitPlaymode();
+            if(EditorApplication.timeSinceStartup >= memoryWarningAt){
+                memoryWarningAt=EditorApplication.timeSinceStartup+5;
+                Debug.LogWarning("LIVE_RX safety=low_memory warning_only");
+            }
         }
 
         void LateUpdate()

@@ -227,7 +227,7 @@ class GpsSlamMapper:
         if blocks <= 1:
             raise MemoryError("GPS-SLAM TSDF 块池已满，请分段建图")
         if gpu + 1024 > self.runtime.total_gpu:
-            raise MemoryError("GPS-SLAM 显存不足或无法读取 GPU 用量，已停止建图")
+            log.warning("GPS-SLAM GPU memory warning: usedMiB=%d totalMiB=%d", gpu, self.runtime.total_gpu)
         # Only commit a fully received export after the trainer confirms it.
         if count:
             self.bridge.publish(step, centers, packed)

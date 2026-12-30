@@ -6,7 +6,8 @@ using UnityEngine;
 
 namespace RoomXR
 {
-    // Windows commit headroom can be exhausted even with several GiB of RAM free.
+    // Windows commit headroom is reported for diagnostics. Low headroom warns,
+    // while actual allocation and protocol limits remain the final boundary.
     public static class PreviewMemory
     {
         const ulong GiB=1UL<<30;
@@ -41,8 +42,16 @@ namespace RoomXR
             return PreviewPolicy.Enough(commit,ram,extra);
         }
 
-        public static bool CanStartMapping(out ulong commit, out ulong ram) =>
-            Read(out commit, out ram) && commit >= 10 * GiB && ram >= 6 * GiB;
+        public static bool CanStartMapping(out ulong commit, out ulong ram)
+        {
+            if(!Read(out commit,out ram)){
+                Debug.LogWarning("无法读取 Windows 内存状态，继续运行并由系统处理实际分配失败。");
+                return true;
+            }
+            if(commit < 10*GiB || ram < 6*GiB)
+                Debug.LogWarning($"3DGS 内存余量较低，继续运行。提交 {commit/(double)GiB:F1} GiB，RAM {ram/(double)GiB:F1} GiB，建议至少 10 / 6 GiB。");
+            return true;
+        }
 
         internal static void RetireIdleWorkers()
         {
@@ -62,12 +71,12 @@ namespace RoomXR
 
         public static bool Check(string phase,long extraBytes=0){
             if(!Read(out ulong commit,out ulong ram)){
-                Debug.LogError("无法读取 Windows 内存状态，已暂停大模型加载。");
-                return false;
+                Debug.LogWarning($"无法读取 Windows 内存状态，继续{phase}。");
+                return true;
             }
             if(Enough(commit,ram,(ulong)Math.Max(0,extraBytes)))return true;
-            Debug.LogWarning($"3DGS 已暂停{phase}。系统剩余提交额度 {commit/(double)GiB:F1} GiB，可用内存 {ram/(double)GiB:F1} GiB。请释放内存后再试。");
-            return false;
+            Debug.LogWarning($"3DGS 内存余量较低，继续{phase}。提交 {commit/(double)GiB:F1} GiB，RAM {ram/(double)GiB:F1} GiB。");
+            return true;
         }
 
         [InitializeOnLoadMethod]
@@ -114,16 +123,8 @@ namespace RoomXR
                 // safety margin. Never force a collection during XR frames.
                 EditorUtility.UnloadUnusedAssetsImmediate();
             }
-            if (training && !CanStartMapping(out _, out _))
-            {
-                Debug.LogWarning("GPS-SLAM 启动需要 10 GiB 可用提交额度和 6 GiB 可用内存。");
-                EditorApplication.isPlaying = false;
-                return;
-            }
-            if(!Check("播放",2*bytes+(long)GiB)){
-                viewer.SuspendForMemory();
-                EditorApplication.isPlaying=false;
-            }
+            CanStartMapping(out _, out _);
+            Check("播放",2*bytes+(long)GiB);
         }
 
         public static bool CanRender(GaussianViewer viewer){
@@ -133,17 +134,7 @@ namespace RoomXR
                 nextCheck=now+.5;
                 low=!Check("渲染");
             }
-            if(!low)return true;
-            viewer.SuspendForMemory();
-            if(Application.isBatchMode)throw new InvalidOperationException("Low Windows memory during preview.");
-            if(Application.isPlaying){
-                stopping=true;
-                EditorApplication.delayCall+=()=>{
-                    if(EditorApplication.isPlaying)EditorApplication.isPlaying=false;
-                    stopping=false;
-                };
-            }
-            return false;
+            return true;
         }
     }
 }

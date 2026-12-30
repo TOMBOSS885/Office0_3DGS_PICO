@@ -6,6 +6,7 @@ from pathlib import Path
 import struct
 import tempfile
 import threading
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -94,7 +95,7 @@ class GpsTests(unittest.TestCase):
     def test_corrupt_or_unconfirmed_update_cannot_advance_state(self):
         self.mapper.bridge.on_input(2, photo(10))
         for packet in (pose(1), pose(2)+b"LIVE_MAP 3 2\n", update(2)[:500],
-                       update(2, 3), update(2).replace(b"gpu_MB=1900", b"gpu_MB=7900"),
+                       update(2, 3),
                        pose(2)+b"LIVE_MAP 2 3000001\n", b"LIVE_PARTIAL 0 2\n"):
             with self.subTest(header=packet[:60]), self.assertRaises((ValueError, EOFError, MemoryError)):
                 self.mapper._receive_step(BytesIO(packet), 2, True)
@@ -162,21 +163,30 @@ class GpsTests(unittest.TestCase):
 
     def test_protection_on_start_and_during_blocked_io(self):
         for headroom in ((10239, 7000), (11000, 6143)):
-            with patch.object(runtime, "memory_mib", return_value=headroom), self.assertRaises(MemoryError):
-                runtime.preflight(0)
+            with (
+                    patch.object(runtime, "memory_mib", return_value=headroom),
+                    patch.object(runtime.subprocess, "check_output", return_value=b"4096,8192\n")):
+                self.assertEqual(runtime.preflight(0), 8192)
         with patch.object(runtime, "memory_mib", return_value=(14000, 12000)), \
-                patch.object(runtime.subprocess, "check_output", return_value=b"4095,8192\n"), \
-                self.assertRaises(MemoryError):
-            runtime.preflight(0)
-        with patch.object(runtime, "memory_mib", return_value=(5350, 8000)), self.assertRaises(MemoryError):
-            runtime.check_memory(extra_bytes=300 << 20)
+                patch.object(runtime.subprocess, "check_output", return_value=b"4095,8192\n"):
+            self.assertEqual(runtime.preflight(0),8192)
+        with patch.object(runtime, "memory_mib", return_value=(5350, 8000)):
+            self.assertEqual(runtime.check_memory(extra_bytes=300 << 20), (5350, 8000))
         watch = runtime.TrainerRuntime.__new__(runtime.TrainerRuntime)
         proc = Mock()
         proc.poll.return_value = None
+        watch.touched = time.monotonic()
+        watch.failure = None
+        done = threading.Event()
+        watcher = threading.Thread(target=watch._watch, args=(proc, threading.Event(), done))
         with patch.object(runtime, "memory_mib", return_value=(9000, 9000)):
-            watch._watch(proc, threading.Event(), threading.Event())
-        proc.kill.assert_called_once()
-        self.assertIsInstance(watch.failure, MemoryError)
+            watcher.start()
+            time.sleep(.25)
+            done.set()
+            watcher.join(1)
+        self.assertFalse(watcher.is_alive())
+        proc.kill.assert_not_called()
+        self.assertIsNone(watch.failure)
 
     def test_cancel_during_blocked_io_and_exclusive_gpu(self):
         stop = threading.Event()

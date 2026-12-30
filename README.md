@@ -167,10 +167,10 @@ Unity 6000.3.24f1、PICO Integration SDK 3.4.0、Live Preview 1.0.5、RTX 4060 L
 
 自适应控制在播放开始时预热两秒，之后约每 250 ms 评估一次更新耗时和渲染回调间隔。3 秒一次的日志计时不再重复触发预热。转头时预留余量，连续稳定后再逐步恢复外围细节。相机保持实时跟踪。首次计算同步编译 LOD 作业，可能增加启动等待。
 
-### 内存保护与验证
+### 内存提示与验证
 
 - Windows 编辑器在大 PLY 导入、播放和上传模型前检查系统提交额度和可用物理内存，并估算新增分配。渲染时每半秒检查一次。剩余提交额度低于 4 GiB 或可用物理内存低于 2 GiB 时释放渲染缓冲并请求退出播放。保护无法覆盖编辑器启动的所有原生分配，也无法防止其他程序突然占用内存。
-- 先用 `./Tools/Start-LivePreview.ps1 -CheckMemoryOnly` 查看余量。诊断脚本在提交余量不足 10 GiB 或可用物理内存不足 5 GiB 时拒绝启动。批量离屏测试期间低于 5 GiB 或 3 GiB 时停止本次诊断进程。以上阈值是本机大模型测试的保守选择。请勿同时运行多个编辑器做对比。
+- 先用 `./Tools/Start-LivePreview.ps1 -CheckMemoryOnly` 查看余量。低于建议值时脚本会警告并继续，实际分配失败仍可能由 Unity 或原生库报告。以上阈值是本机大模型测试的建议值。请勿同时运行多个编辑器做对比。
 - `./Tools/Test-PreviewPolicy.ps1 -Ply Assets/Office0/Data/map.ply` 只调用 C# 编译器和 Mono，复用已有 Library 中的 Unity.Mathematics。它验证内存边界、分块索引、抽样和帧率反馈，不启动 Unity 编辑器。PLY 检查只支持小端二进制、全 float32 的输入。该测试不能验证 GPU 绘制或真实串流帧率。
 
 内存充足时用 `./Tools/Start-LivePreview.ps1 -ConfigureOnly -SkipFixedCopies -OpacityTarget 0.05` 做离屏诊断。它跳过两份额外的固定采样模型，保留同机位完整图、动态预览、偏移注视点、压力测试和回到原位的一致性检查。去掉 `-SkipFixedCopies` 可额外生成固定 0.05 和 0.16 的对照图。LIVE_DENSE 为离屏重复绘制加读回的计时，不包含串流编解码。旧版对照可用 `-FixedLod`。

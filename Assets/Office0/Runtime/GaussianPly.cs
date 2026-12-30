@@ -112,8 +112,7 @@ namespace RoomXR
             }
             int words=(6+coeff.Length+1)/2+1;
 #if UNITY_EDITOR_WIN
-            if(n>=500000 && !PreviewMemory.Check("导入",(long)n*(words*4+16)*2))
-                throw new InvalidOperationException("Windows 可用内存不足，请释放内存后再导入。");
+            if(n>=500000)PreviewMemory.Check("导入",(long)n*(words*4+16)*2);
 #endif
             var centers=new Vector4[n];
             var packed=new byte[checked(n*words*4)];
