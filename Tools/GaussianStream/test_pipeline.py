@@ -1,33 +1,83 @@
 """Short camera -> mapper -> map client + camera monitor loop, no XR or hardware."""
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager, redirect_stdout
+from io import StringIO
 from importlib.util import find_spec
 import os
 import socket
 import struct
+import threading
 import time
 import uuid
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
 if __package__:
+    from . import map_server
     from .camera_relay import RemoteCamera, relay_server
     from .frame_source import Calibration, ReplicaSource, IDENTITY
     from .gaussian_stream import MapState, StreamServer, Kind
     from .map_server import MappingPipeline
-    from .rgbd_stream import RgbdServer, read_frame
+    from .rgbd_stream import RgbdFrame, RgbdServer, read_frame
     from .test_gaussian_stream import connect, receive
 else:
+    import map_server
     from camera_relay import RemoteCamera, relay_server
     from frame_source import Calibration, ReplicaSource, IDENTITY
     from gaussian_stream import MapState, StreamServer, Kind
     from map_server import MappingPipeline
-    from rgbd_stream import RgbdServer, read_frame
+    from rgbd_stream import RgbdFrame, RgbdServer, read_frame
     from test_gaussian_stream import connect, receive
 
 
 class PipelineTests(unittest.TestCase):
+    def test_finite_input_closes_while_final_map_stays_available(self):
+        source_closed = threading.Event()
+        stop = threading.Event()
+        source = SimpleNamespace(calibration=Calibration(), total=1)
+        source.read = lambda: SimpleNamespace(
+            frame_id=0, timestamp_us=123, pose=np.eye(4),
+            rgb=np.ones((24,32,3), np.uint8), depth=np.full((24,32),4000,np.uint16))
+
+        @contextmanager
+        def capture():
+            try:
+                yield source
+            finally:
+                source_closed.set()
+
+        args = SimpleNamespace(source="upstream", tracking="odometry", fps=8, frames=1, batch=4,
+                               stride=7, voxel_mm=16, max_points=1000, depth_units=6553.5,
+                               start=0, shape=None, no_preview=True, protocol="gsp2",
+                               bind="127.0.0.1", port=0, send_timeout=3)
+        def open_source(options, stack):
+            options.tracking = "dataset"  # fixed pose only in this lifecycle fixture
+            return stack.enter_context(capture())
+
+        with patch.object(map_server, "open_camera", open_source), redirect_stdout(StringIO()) as out:
+            worker = threading.Thread(target=map_server.serve, args=(args,stop), daemon=True)
+            worker.start()
+            try:
+                end = time.monotonic() + 3
+                while "\n" not in out.getvalue() and time.monotonic() < end:
+                    time.sleep(.01)
+                address = ("127.0.0.1", int(out.getvalue().split()[1]))
+                with socket.create_connection(address, timeout=3) as client:
+                    self.assertTrue(source_closed.wait(3))
+                self.assertTrue(worker.is_alive())
+                with socket.create_connection(address, timeout=3) as late, late.makefile("rb") as reader:
+                    header, blocks, body = receive(reader)
+                    self.assertEqual(header[0], Kind.SNAPSHOT)
+                    self.assertTrue(blocks)
+                    self.assertEqual(struct.unpack_from("<QQ", body), (0,123))
+                    self.assertEqual(receive(reader)[0][0], Kind.COMPLETE)
+            finally:
+                stop.set()
+                worker.join(timeout=3)
+            self.assertFalse(worker.is_alive())
+
     def test_camera_rejects_restarted_session_and_changed_calibration(self):
         calibration = Calibration((15,15,7,7), 1000, 16,16)
         rgb = np.zeros((16,16,3), np.uint8)
@@ -57,12 +107,22 @@ class PipelineTests(unittest.TestCase):
                 RemoteCamera("127.0.0.1",relay.port) as camera:
             relay.publish_arrays(0,100,rgb,depth,1000)
             self.assertEqual(camera.read().frame_id,0)
-            # Corrupt only the next complete pair at the wire boundary.
-            with camera.ready:
-                camera.sock.sendall(b"GSV1" + b"bad")
-            relay.publish_arrays(1,200,rgb,depth,1000)
-            self.assertEqual(camera.read().frame_id,1)
-            self.assertGreaterEqual(camera.reconnects,1)
+            # Damage the server-to-client PNG once, then resend the same
+            # valid latest frame from the relay on the next connection.
+            chunks = RgbdFrame.chunks
+            attempts = []
+            def damage_once(pair):
+                header, jpeg, png = chunks(pair)
+                attempts.append(pair.frame_id)
+                if len(attempts) == 1:
+                    png = png[:-13] + bytes([png[-13] ^ 1]) + png[-12:]
+                return (header, jpeg, png)
+            with patch.object(RgbdFrame, "chunks", damage_once), self.assertLogs("camera","WARNING") as logs:
+                relay.publish_arrays(1,200,rgb,depth,1000)
+                received = camera.read()
+            self.assertIn("invalid camera packet", logs.output[0])
+            self.assertEqual((received.frame_id, camera.reconnects, attempts), (1, 1, [1,1]))
+            np.testing.assert_array_equal(received.depth, depth)
 
     def test_upstream_rejoin_ignores_duplicate_and_rejects_rewound_clock(self):
         calibration = Calibration((15,15,7,7), 1000, 16,16)

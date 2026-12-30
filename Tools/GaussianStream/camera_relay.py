@@ -84,17 +84,17 @@ class RemoteCamera:
                         self._connect()
                         self.reconnects += 1
                         connect = False
-                    frame = read_frame(self.sock)
-                except (EOFError, OSError, ValueError) as exc:
+                    try:
+                        frame = read_frame(self.sock)
+                    except ValueError as exc:
+                        # The next byte boundary is unknown after a damaged
+                        # GSV1 packet. Reconnect before consuming another one.
+                        # Calibration and identity failures stay terminal.
+                        raise ConnectionError(f"invalid camera packet: {exc}") from exc
+                except (EOFError, OSError) as exc:
                     self.sock.close()
                     if self.closing.is_set():
                         return
-                    # A malformed image header or damaged pair can be a
-                    # transient transport failure. Calibration, session and
-                    # timestamp changes are handled below as fatal boundaries.
-                    if isinstance(exc, ValueError) and any(word in str(exc).lower() for word in
-                                                           ("calibration", "session", "timestamp", "changed")):
-                        raise
                     failures += 1
                     if failures > 3:
                         raise ConnectionError("camera reconnect attempts exhausted") from exc
