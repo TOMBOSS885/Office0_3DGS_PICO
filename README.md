@@ -1,8 +1,8 @@
 # Gaussian Room · Unity 编辑器预览
 
-用 Unity 6000.3.24f1 打开根目录 **Office0_3DGS_PICO**。要在 PICO 4 Pro 里看 map.ply，请打开 [Map 场景](Assets/Scenes/Map.unity)，连接头显后直接点击 Unity 顶部 **▶ Play**。此场景包含室内出生点和地图朝向。另一份 [GaussianRoom 场景](Assets/Scenes/GaussianRoom.unity) 原本为 Office 0 标定，换上其他模型时会自动完整取景，可能离房间很远。
+用 Unity 6000.3.24f1 打开根目录 **Office0_3DGS_PICO**。要在 PICO 4 Pro 里看 map.ply，请打开 [Map 场景](Assets/Scenes/Map.unity)，在 Gaussian Scene 上勾选 **Static Gaussian Source** 并选好模型，连接头显后点击 Unity 顶部 **▶ Play**。此场景包含室内出生点和地图朝向。另一份 [GaussianRoom 场景](Assets/Scenes/GaussianRoom.unity) 原本为 Office 0 标定，换上其他模型时会自动完整取景，可能离房间很远。
 
-只用键鼠时，可在 Edit → Project Settings → XR Plug-in Management → PC 选项卡关闭 Initialize XR on Startup。恢复串流时重新勾选。桌面模式在 Game 视图内拖动鼠标转头，WASD 移动，Q / E 升降，Shift 加速，滚轮前后移动，F 完整取景，R 复位，H 隐藏提示。
+只用键鼠时，实时组件点击 **电脑演示 · 不启动头显**，静态组件可用独立的限时试播按钮。两者都无需更改 XR 初始化设置。桌面模式在 Game 视图内拖动鼠标转头，WASD 移动，Q / E 升降，Shift 加速，滚轮前后移动，F 完整取景，R 复位，H 隐藏提示。
 
 ## 两个独立的地图输入组件
 
@@ -13,13 +13,17 @@
 | [Static Gaussian Source](Assets/Office0/Runtime/StaticGaussianSource.cs) | 选择 PLY 文件、拖入静态模型、调整轴、取景、设置出生点。静态加载上限默认 400 万，资产导入器的 Vertex Limit 另计 |
 | [Live Gaussian Source](Assets/Office0/Runtime/LiveGaussianSource.cs) | 选 **本机建图 · Office0 RGB-D**、**本机建图 · RealSense USB** 或 **连接发送端 · TCP**。接收上限默认 100 万。可独立打开电脑 RGB-D 窗口 |
 
-**本机演示**　选择含 `camera` 和 `depth` 的 Office0 输入目录，保持帧数为 0。展开「在线表面融合」选「均衡」，点击 **电脑演示 · 不启动头显**。要串流到 PICO，连接 PDC 后用顶部 **▶**。输入从逐帧 RGB-D 开始，实时地图不读取 PLY。默认用数据集位姿，勾选「用 RGB-D 估计位姿」即可改用与真机相同的里程计。内置算法融合几何和颜色，未执行多视角梯度训练。精度档位、旧训练模型的差异见 [Office0 画质记录](Docs/Office0Quality.md)。
+**直接用 D435i**　打开 Office0Stream，选中 **Gaussian Scene**，勾选 **Live Gaussian Source → 本机建图 · RealSense USB**，打开「电脑显示原始 RGB-D」。相机先朝向有纹理且有深度的物体，点 **电脑演示 · 不启动头显**。默认等待曝光稳定约 0.8 秒再开始。要单独检查硬件，运行 **3DGS → 验证 RealSense 收发与渲染（不保存画面）**。它在隔离场景采集 48 对图像并自动停止。正式使用时输入帧数选 0 可连续建图。相机只能由一个采集程序打开。
+
+**Office0 回放**　选择含 `camera` 和 `depth` 的 Office0 输入目录，保持帧数为 0。展开「在线表面融合」选「均衡」，点击 **电脑演示 · 不启动头显**。要串流到 PICO，连接 PDC 后用顶部 **▶**。输入从逐帧 RGB-D 开始，实时地图不读取 PLY。默认用数据集位姿，勾选「用 RGB-D 估计位姿」即可改用与真机相同的里程计。内置算法融合几何和颜色，未执行多视角梯度训练。精度档位、旧训练模型的差异见 [Office0 画质记录](Docs/Office0Quality.md)。
+
+**多机数据流**　机器狗 USB 相机 → 机载电脑发 RGB-D 和标定（TCP 47651）→ 建图机估计位姿、融合或训练 → 高斯地图（47652）和原始图像对（47653）分别到达渲染电脑。Unity 在独显上根据用户视角绘制，PICO 通过现有 Live Preview 接收双眼画面。转头或选点不需要等待新地图版本。
 
 **远端演示**　[部署手册与实测](Docs/GaussianStream.md) 包含机载中继、相机直连、外部 GPU 训练器和双机参数。建图主机运行 `Tools/GaussianStream/map_server.py`，Unity 选择 TCP，填写主机地址与地图端口 47652，勾选「电脑显示原始 RGB-D」并使用视频端口 47653。机器狗端可另运行 `camera_relay.py`。地图默认使用 GSP2，Unity 也可自动接收 GSP1。旧版接收器可在建图端加 `--protocol gsp1`。用可信内网或 VPN。
 
 **操作与日志**　实时模式在 Play 后看 Game。按 **P** 冻结或恢复地图显示，接收继续。末图可继续浏览，停止播放后切换输入。静态和实时各自显示上限、实际点数和可见数。实时的「收发日志」打开本轮 `Logs/GaussianStreams`。外部服务器日志在建图电脑上。
 
-**接入自己的建图器**　有稳定块 ID 时调用 [MapState](Tools/GaussianStream/gaussian_stream.py) 的快照、增量和删除接口。只有整图数组时用 [FullMapPublisher](Tools/GaussianStream/full_map.py) 差分。两种方式都用同一 [RGB-D 视频服务](Tools/GaussianStream/rgbd_stream.py)。项目根目录执行 `py -3.12 -B Tools/GaussianStream/package_server.py` 可生成 `Builds/GaussianStream-Server.zip`。
+**接入自己的建图器**　[只看接口和示例](Docs/GaussianStream.md#更换建图算法)。用 [TrainerBridge](Tools/GaussianStream/trainer_bridge.py) 的 `on_input` 交相机帧，再用 `publish` 交整图或 `publish_blocks` 交变化块。可传原始尺度与旋转，或直接传米制协方差。Unity 配置和渲染逻辑通用。用 `py -3.12 -B Tools/GaussianStream/package_server.py` 生成 `Builds/GaussianStream-Server.zip`。
 
 ## 静态 PLY 一键设置出生点
 
@@ -48,7 +52,7 @@
 
 Windows 原工程的 PICO Live Preview 播放时可自动打开独立命令行。可在 **Gaussian Viewer → PICO 串流与交互 → 串流时打开日志命令行** 切换，选 **查看日志** 定位文件。普通 ▶ 和验证入口共用同一检测逻辑。关闭命令行后串流继续，退出播放后窗口约 4 秒自动关闭。
 
-记录保存在项目的 `Logs/LiveSessions`，每次播放单独命名。实时建图收发细节保存在 `Logs/GaussianStreams`，外部服务使用其自己的标准输出或重定向日志。`.host` 是 Unity 侧的状态，`.log` 是命令行合并的主机及设备状态。未开启命令行时只保留主机记录。记录包含按键、命中来源、转向帧数和转角总量，不包含原始注视方向、选点坐标、设备序列号或整份系统日志。[更多说明](Docs/PicoUsbGaze.md)
+串流状态保存在 `Logs/LiveSessions`。地图收发另见 `Logs/GaussianStreams`。绿色表示正常，黄色表示等待或需检查，青色为交互事件。若 Game 失焦，点击 Game 画面并让摇杆回中。`.host` 是 Unity 侧的状态，`.log` 是命令行合并的主机及设备状态。未开启命令行时只保留主机记录。记录包含按键、命中来源、转向帧数和转角总量，不包含原始注视方向、选点坐标、设备序列号或整份系统日志。[更多说明](Docs/PicoUsbGaze.md)
 
 ### 串流选点
 
@@ -85,9 +89,9 @@ public sealed class LocalPointReceiver : MonoBehaviour, IScenePointSink
 }
 ```
 
-字段包括 `WorldPosition`、`ModelPosition`、`Source`、`Model` 和 `UnixMilliseconds`。ModelPosition 为反变换后的原始 PLY 坐标。来源为 LeftRay、RightRay、Eyes 或 HeadForward。清除操作只影响本地显示和 LastPoint，不会向接收方发送坐标。
+字段包括 `WorldPosition`、`ModelPosition`、`Source`、`Model` 和 `UnixMilliseconds`。静态模式的 ModelPosition 为原始 PLY 坐标。实时模式为地图原始米制坐标，`MapId` 与 `MapFrame` 提供会话号和显示版本。来源为 LeftRay、RightRay、Eyes 或 HeadForward。清除操作只影响本地显示和 LastPoint，不会向接收方发送坐标。
 
-**可选诊断** 在编辑模式下使用 3DGS 菜单的「验证选点（模拟手柄）」运行几何、按键边沿、重连、清除和坐标回算检查。图片只写入本机 Evidence/Points-*。串流时可选择「限时串流验证（30 秒）」检查 LIVE_POINTING、LIVE_POINTER、LIVE_POINT 和 LIVE_XR 日志。模拟验证不等于控制器、眼动或头显实测。普通 ▶ 没有 30 秒上限。
+**可选诊断** 在编辑模式下使用 3DGS 菜单的「验证选点（模拟手柄）」运行几何、按键边沿、重连、清除和坐标回算检查。图片只写入本机 Evidence/Points-*。静态输入可选择「限时串流验证（30 秒）」检查 LIVE_POINTING、LIVE_POINTER、LIVE_POINT 和 LIVE_XR 日志。模拟验证不等于控制器、眼动或头显实测。普通 ▶ 没有 30 秒上限。
 
 依据包括本机官方 Skills 仓库的 3.4.0 分支、[手柄与头显映射](https://developer.picoxr.com/document/unity/input-mapping/)、[实时预览](https://developer.picoxr.com/document/unity/preview-app-scenes/)、[眼动追踪](https://developer.picoxr.com/document/unity/eye-tracking/) 和 [Unity Eyes 数据](https://docs.unity3d.com/6000.0/Documentation/ScriptReference/XR.Eyes.TryGetFixationPoint.html)。
 

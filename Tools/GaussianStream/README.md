@@ -1,6 +1,10 @@
 # RGB-D 建图服务快速启动
 
-解压后在本目录操作。版本见 `VERSION.txt`，详见 [部署与协议](GaussianStream.md)。建图服务不需要 Unity、Studio、GPS-SLAM、CUDA 或 PLY。使用可信内网或 VPN，协议没有内置身份验证和加密。示例 IP 均需换成本机实际专网地址。
+解压后在本目录操作。版本见 `VERSION.txt`，包内说明见 GaussianStream.md，源码仓库说明见 Docs/GaussianStream.md。建图服务不需要 Unity、Studio、GPS-SLAM、CUDA 或 PLY。使用可信内网或 VPN，协议没有内置身份验证和加密。示例 IP 均需换成本机实际专网地址。
+
+## 已有建图算法
+
+直接用 `trainer_bridge.TrainerBridge`。采集时 `on_input(step, frame)`，优化后 `publish(step, centers, packed)` 或 `publish_blocks(step, blocks)`。用 `pack_gaussians` 接原始训练参数，`pack_covariance` 接已激活透明度与米制协方差。GPS-SLAM 的特殊二进制格式单独放在 `gpsslam_adapter.py`。只用通用发布接口需要 NumPy 和 Pillow。下面的安装与启动命令用于自带 CPU 建图示例。
 
 ## Windows 建图机
 
@@ -25,10 +29,12 @@ python map_server.py --help
 
 1. **Office0**　准备含 camera 和 depth 的 input 目录。运行 `python -u map_server.py --source office0 --rgbd-dir "input" --bind 127.0.0.1 --frames 24 --fps 8 --batch 4`。去掉 `--frames 24` 回放全序列。默认读数据集位姿，加 `--tracking odometry` 可用相机里程计。异机连接时把 127.0.0.1 换成建图机专网地址。
 2. **相机直接连建图机**　USB 主机还需 pyrealsense2。支持对应 wheel 时运行 `python -m pip install pyrealsense2`。执行 `python -u map_server.py --source realsense --bind 10.42.0.20`。
-3. **相机安装在机器狗**　机载电脑安装匹配架构的 RealSense SDK Python 绑定、NumPy 和 Pillow。运行 `python -u camera_relay.py --bind 10.42.0.10 --port 47651 --fps 15`。在建图电脑运行 `python -u map_server.py --source upstream --camera-host 10.42.0.10 --camera-port 47651 --bind 10.42.0.20 --fps 15 --batch 12`。没有 USB 相机时，中继加 `--rgbd-dir "input"` 可使用真实记录的 RGB-D 图像对，建图端加 `--frames 24` 做短测。
+3. **相机安装在机器狗**　机载电脑安装匹配架构的 RealSense SDK Python 绑定、NumPy 和 Pillow。运行 `python -u camera_relay.py --bind 10.42.0.10 --port 47651 --fps 15`。在建图电脑运行 `python -u map_server.py --source upstream --camera-host 10.42.0.10 --camera-port 47651 --bind 10.42.0.20 --fps 24 --batch 8 --preview-fps 20`。没有 USB 相机时，中继加 `--rgbd-dir "input"` 可使用真实记录的 RGB-D 图像对，建图端加 `--frames 24` 做短测。
+
+相机默认用约 0.8 秒稳定曝光。若需自定义，可在 USB 采集进程用 `--warmup-seconds`。日志出现 system_time 表示使用系统时间配对。需要设备时间时可用 `--device-clock-only`。有限任务结束时建图服务释放相机或中继连接，继续提供末图，机载中继须单独停止。若服务与 Unity 同机，Unity 的「本机建图 · RealSense USB」也能自动启动建图服务，请勿同时手动运行。
 
 ## Unity
 
 选中 Gaussian Scene，勾选 Live Gaussian Source，选择「连接发送端 · TCP」。地址填建图电脑 IP，本机回环填 127.0.0.1。地图 47652，视频 47653，勾选「电脑显示原始 RGB-D」。先点电脑演示，再按需连接 PICO 并点击顶部播放。有限序列等待地图客户端连接，完成后保留末图，服务用 Ctrl+C 退出。
 
-默认 GSP2。旧接收器在服务端加 `--protocol gsp1`。看到 READY 只说明端口就绪，检查 VIDEO_READY、fusion、map rev 和 Unity 绘制版本。需要更换建图算法时，接入 `MapState` 或 `FullMapPublisher` 并共用 `RgbdServer`。
+默认 GSP2。旧接收器在服务端加 `--protocol gsp1`。看到 READY 只说明端口就绪，检查 VIDEO_READY、fusion、map rev 和 Unity 绘制版本。训练器需要直接发布地图时，用 `trainer_bridge.TrainerBridge` 在输入和导出回调之间匹配帧号。若已有空间块，直接使用 `MapState` 和 `RgbdServer`。其他程序请勿按 GPS-SLAM 的平方厘米格式解释米制协方差。
