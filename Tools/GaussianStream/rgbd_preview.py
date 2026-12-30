@@ -263,13 +263,13 @@ def show(args, feed):
     shown = 0
     last = report = 0
     previous_shown = 0
-    reported_rev = -1
+    reported_rev = last_reported_id = -1
     display_fps = 0.
     current = None
     size = None
 
     def tick():
-        nonlocal shown, last, report, previous_shown, display_fps, current, size, reported_rev
+        nonlocal shown, last, report, previous_shown, display_fps, current, size, reported_rev, last_reported_id
         if feed.stop.is_set():
             root.destroy()
             return
@@ -281,7 +281,10 @@ def show(args, feed):
             size = None
         except queue.Empty:
             pass
-        if current and size != feed.size:
+        # Completion is independent of map revision. The camera may have
+        # advanced during tracking loss or while no geometry changed.
+        final_report = current and feed.complete.is_set() and current[0] != last_reported_id
+        if current and (size != feed.size or final_report):
             frame_id, rev, stamp, _, (color, depth, wh, distance) = current
             size = feed.size
             for view, img in zip(views,(color,depth)):
@@ -292,8 +295,9 @@ def show(args, feed):
             if sample_fps:
                 if report: display_fps = (shown - previous_shown) / max(.001,now-report)
                 previous_shown, report = shown, now
-            if sample_fps or rev != reported_rev:
+            if sample_fps or rev != reported_rev or final_report:
                 reported_rev = rev
+                last_reported_id = frame_id
                 print(f"FRAME id={frame_id} rev={rev} timestampUs={stamp} session={feed.session.hex} shown={shown} received={feed.received} "
                       f"fps={display_fps:.1f} size={wh[0]}x{wh[1]} bytes={feed.bytes}",flush=True)
             version = f"v{rev}" if rev else "未关联版本"

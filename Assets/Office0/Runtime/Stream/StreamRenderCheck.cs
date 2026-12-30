@@ -14,6 +14,7 @@ namespace RoomXR
     internal static class StreamRenderCheck
     {
         const string Menu = "3DGS/验证本机收发与渲染（不启动头显）";
+        const string UsbMenu = "3DGS/验证 RealSense 收发与渲染（不保存画面）";
         static Scene scene;
         static GaussianViewer viewer;
         static GaussianStreamSession session;
@@ -22,15 +23,34 @@ namespace RoomXR
         static RenderTexture target;
         static double deadline, next, videoDeadline;
         static int draws, initialCount;
-        static bool started, checkVideo;
+        static bool started;
+        static LiveGaussianSource.Source input;
+        static bool IsOffice => input == LiveGaussianSource.Source.Office0;
         const int Frames = 48;
         static ulong minCommit, minRam;
 
         [MenuItem(Menu, true)]
+        [MenuItem(UsbMenu, true)]
         static bool Ready() => !started && !EditorApplication.isPlayingOrWillChangePlaymode && !EditorApplication.isCompiling;
 
         [MenuItem(Menu)]
-        public static void Run()
+        public static void Run() => StartCheck(LiveGaussianSource.Source.Office0);
+
+        [MenuItem(UsbMenu)]
+        public static void RunRealSense() => StartCheck(LiveGaussianSource.Source.RealSense);
+
+        // For finite external GSP2 streams. Like the USB check, never save images.
+        public static void RunTcp() => StartCheck(LiveGaussianSource.Source.TcpServer);
+
+        static int Port(string key, int fallback)
+        {
+            string value = Environment.GetEnvironmentVariable(key);
+            if (string.IsNullOrEmpty(value)) return fallback;
+            if (int.TryParse(value, out int port) && port > 0 && port <= 65535) return port;
+            throw new ArgumentException("Invalid TCP port in " + key);
+        }
+
+        static void StartCheck(LiveGaussianSource.Source requested)
         {
             if (!Ready() || !PreviewMemory.Read(out minCommit, out minRam) ||
                 minCommit < (10UL << 30) || minRam < (6UL << 30))
@@ -40,6 +60,7 @@ namespace RoomXR
                 return;
             }
             started = true;
+            input = requested;
             initialCount = draws = 0;
             next = videoDeadline = 0;
             try
@@ -54,9 +75,18 @@ namespace RoomXR
                     throw new Exception("Missing sample camera, renderer or shader");
                 var file = viewer.GetComponent<StaticGaussianSource>();
                 var live = viewer.GetComponent<LiveGaussianSource>();
-                if (!file || file.enabled || !LiveGaussianSource.Selected(viewer) ||
-                    live.source != LiveGaussianSource.Source.Office0)
+                if (!file || file.enabled || !LiveGaussianSource.Selected(viewer))
                     throw new Exception("Live source unavailable");
+                // Configure only the isolated preview scene, never the active one.
+                live.source = input;
+                if (input == LiveGaussianSource.Source.TcpServer)
+                {
+                    live.host = Environment.GetEnvironmentVariable("ROOMXR_CHECK_HOST") ?? "127.0.0.1";
+                    live.previewHost = live.host;
+                    live.port = Port("ROOMXR_CHECK_PORT", live.port);
+                    live.previewPort = Port("ROOMXR_CHECK_VIDEO_PORT", live.previewPort);
+                }
+                live.showRgbd = true;
                 viewer.cloud = null;
                 viewer.gameObject.layer = 30;
                 viewer.drawInSceneView = false;
@@ -69,7 +99,6 @@ namespace RoomXR
                 cam.targetTexture = target = new RenderTexture(960, 540, 24, RenderTextureFormat.ARGB32);
                 cam.aspect = target.width / (float)target.height;
                 session = new GaussianStreamSession(viewer, cam, null, false);
-                checkVideo = live.showRgbd;
                 session.Connect(live, Frames);
                 deadline = EditorApplication.timeSinceStartup + 75;
                 EditorApplication.update += Tick;
@@ -111,23 +140,23 @@ namespace RoomXR
                         if (draws == 1)
                         {
                             initialCount = viewer.cloud.Count;
-                            Save("first-input");
+                            if (IsOffice) ReadPixels("first-input");
                         }
                     }
                 }
                 if (!session.Finished) return;
-                if (checkVideo && session.LastVideoFrame != Frames-1)
+                if (session.LastVideoFrame < 0 || (ulong)session.LastVideoFrame != session.AppliedSourceFrame)
                 {
                     if (videoDeadline == 0) videoDeadline = now + 3;
                     if (now < videoDeadline) return;
-                    throw new InvalidDataException($"Last RGB-D frame missing, got {session.LastVideoFrame}. {session.CameraStatus}");
+                    throw new InvalidDataException($"RGB-D frame {session.LastVideoFrame} differs from map source {session.AppliedSourceFrame}. {session.CameraStatus}");
                 }
                 Finish();
             }
             catch (Exception e) { Failed(e); }
         }
 
-        static Color32[] Save(string name)
+        static Color32[] ReadPixels(string name)
         {
             cam.Render();
             var active = RenderTexture.active;
@@ -136,7 +165,7 @@ namespace RoomXR
             {
                 RenderTexture.active = target;
                 image.ReadPixels(new Rect(0,0,target.width,target.height),0,0);
-                File.WriteAllBytes(Path.Combine(session.Folder, name + ".png"), image.EncodeToPNG());
+                if (IsOffice) File.WriteAllBytes(Path.Combine(session.Folder, name + ".png"), image.EncodeToPNG());
                 return image.GetPixels32();
             }
             finally { RenderTexture.active = active; Object.DestroyImmediate(image); }
@@ -144,17 +173,20 @@ namespace RoomXR
 
         static void Finish()
         {
-            if (draws < 2 || viewer.VisibleCount < 1 || viewer.cloud.Count <= initialCount)
+            if (draws < 2 || viewer.VisibleCount < 1 || (IsOffice && viewer.cloud.Count <= initialCount))
                 throw new InvalidDataException("RGB-D fusion did not produce visible geometry");
-            if (session.AppliedSourceFrame != Frames-1 || session.DrawnVersion != viewer.LiveFrame)
-                throw new InvalidDataException("The final source frame was not drawn");
+            if ((input != LiveGaussianSource.Source.TcpServer && session.AppliedSourceFrame != Frames-1) ||
+                session.DrawnVersion != viewer.LiveFrame)
+                throw new InvalidDataException($"Last map uses frame {session.AppliedSourceFrame}, expected {Frames-1}. Check tracking and depth in sender.log.");
             int videoFrame = session.LastVideoFrame;
             int revision = viewer.LiveFrame, visible = viewer.VisibleCount, count = viewer.cloud.Count;
             var surface = viewer.GetSurface();
-            if (surface == null || !surface.Ready || !surface.Cast(new Ray(cam.transform.position,cam.transform.forward),
-                    viewer.CloudToWorld, .06f, 15, viewer.opacityCutoff, viewer.pickRadius, out _))
+            bool hit = surface != null && surface.Ready && surface.Cast(new Ray(cam.transform.position,cam.transform.forward),
+                    viewer.CloudToWorld, .06f, 15, viewer.opacityCutoff, viewer.pickRadius, out _);
+            // USB cameras can legitimately have holes at the centre pixel.
+            if (IsOffice && !hit)
                 throw new Exception("No live surface at the center ray");
-            var pixels = Save("rgbd-map");
+            var pixels = ReadPixels("rgbd-map");
             int lit = 0;
             foreach (var c in pixels) if (c.r>40 || c.g>40 || c.b>40) lit++;
             if (lit < 1000) throw new Exception("RGB-D map contains no visible pixels");
@@ -163,7 +195,7 @@ namespace RoomXR
             cam.transform.Translate(.12f, 0, 0, Space.Self);
             cam.transform.Rotate(0, 12, 0, Space.World);
             cam.Render();
-            var other = Save("free-view");
+            var other = ReadPixels("free-view");
             int different = 0;
             for (int i = 0; i < pixels.Length; ++i)
                 if (Math.Abs(pixels[i].g - other[i].g) > 10) ++different;
@@ -182,7 +214,7 @@ namespace RoomXR
             file.maxPoints = source.Count;
             if (!StaticGaussianSource.CheckPlayLimit(viewer, out _)) throw new Exception("Exact-limit static model rejected");
             file.maxPoints = previous;
-            string result = $"STREAM_CHECK PASS input=RGBD staticLimit=true centerHit=true draws={draws} revision={revision} sourceFrame={session.AppliedSourceFrame} videoFrame={videoFrame} count={count} visible={visible} lit={lit} changedPixels={different} minCommitMiB={minCommit>>20} minRamMiB={minRam>>20}";
+            string result = $"STREAM_CHECK PASS input={input} staticLimit=true centerHit={hit} draws={draws} revision={revision} sourceFrame={session.AppliedSourceFrame} videoFrame={videoFrame} count={count} visible={visible} lit={lit} changedPixels={different} minCommitMiB={minCommit>>20} minRamMiB={minRam>>20}";
             File.WriteAllText(Path.Combine(session.Folder, "check.txt"), result);
             Debug.Log(result);
             Stop();
