@@ -182,17 +182,13 @@ def pack_gaussians(xyz, opacity_logits, log_scales, rotations_wxyz, sh):
     if xyz.ndim != 2 or xyz.shape[1] != 3:
         raise ValueError("expected xyz[n,3]")
     n = len(xyz)
-    if (a.shape not in ((n,), (n, 1)) or scales.shape != (n, 3) or q.shape != (n, 4)
-            or sh.ndim != 3 or sh.shape[0] != n or sh.shape[2] != 3
-            or not sh.shape[1] or math.isqrt(sh.shape[1]) ** 2 != sh.shape[1]):
-        raise ValueError("invalid opacity, log scales, wxyz or SH shape")
-    if not all(np.isfinite(v).all() for v in (xyz, a, scales, q, sh)):
+    if a.shape not in ((n,), (n, 1)) or scales.shape != (n, 3) or q.shape != (n, 4):
+        raise ValueError("invalid opacity, log scales or wxyz shape")
+    if not all(np.isfinite(v).all() for v in (a, scales, q)):
         raise ValueError("non-finite splat")
 
-    centers = np.empty((n, 4), "<f4")
-    centers[:, :3] = xyz
     with np.errstate(over="ignore", under="ignore", invalid="ignore"):
-        centers[:, 3] = 1 / (1 + np.exp(-a.reshape(n)))
+        alpha = 1 / (1 + np.exp(-a.reshape(n)))
         norm2 = (q * q).sum(axis=1)
         if (norm2 < 1e-12).any() or not np.isfinite(norm2).all():
             raise ValueError("degenerate quaternion")
@@ -209,11 +205,41 @@ def pack_gaussians(xyz, opacity_logits, log_scales, rotations_wxyz, sh):
         m[:, 2, 2] = 1 - 2 * (x*x + y*y)
         m *= np.exp(scales)[:, None, :]
         cov = np.einsum("nik,njk->nij", m, m)
-    if not np.isfinite(cov).all():
-        raise ValueError("non-finite covariance")
-    norm = np.maximum(1e-20, cov.diagonal(axis1=1, axis2=2).max(axis=1))
+    return pack_covariance(xyz, alpha, cov, sh)
+
+
+def pack_covariance(xyz, alpha, covariance_m2, sh):
+    """Pack metric xyz, activated opacity, covariance in m² and SH triples.
+
+    Covariance is [N,3,3] symmetric or [N,6] in xx,xy,xz,yy,yz,zz order.
+    No assumptions about the mapper's optimizer, rotation or parameterization.
+    """
+    xyz, alpha, cov, sh = (np.asarray(v, dtype=np.float32)
+                           for v in (xyz, alpha, covariance_m2, sh))
+    if xyz.ndim != 2 or xyz.shape[1] != 3:
+        raise ValueError("expected xyz[n,3]")
+    n = len(xyz)
+    if cov.shape == (n, 3, 3):
+        if not np.allclose(cov[:,0,1], cov[:,1,0], atol=1e-10) or not np.allclose(
+                cov[:,:2,2], cov[:,2,:2], atol=1e-10):
+            raise ValueError("expected symmetric covariance")
+        cov = cov[:, (0,0,0,1,1,2), (0,1,2,1,2,2)]
+    if (cov.shape != (n,6) or alpha.shape not in ((n,), (n,1)) or sh.ndim != 3
+            or sh.shape[0] != n or sh.shape[2] != 3 or not sh.shape[1]
+            or math.isqrt(sh.shape[1]) ** 2 != sh.shape[1]):
+        raise ValueError("invalid covariance, alpha or SH shape")
+    if not all(np.isfinite(v).all() for v in (xyz,alpha,cov,sh)):
+        raise ValueError("non-finite splat")
+    if (alpha < 0).any() or (alpha > 1).any():
+        raise ValueError("alpha must be in [0,1]")
+    diagonal = cov[:,[0,3,5]]
+    norm = diagonal.max(axis=1)
+    if (diagonal < 0).any() or (norm <= 0).any():
+        raise ValueError("invalid covariance diagonal")
+    centers = np.empty((n, 4), "<f4")
+    centers[:, :3], centers[:, 3] = xyz, alpha.reshape(n)
     packed = np.zeros((n, 36), "<f2")
-    packed[:, :6] = cov[:, (0, 0, 0, 1, 1, 2), (0, 1, 2, 1, 2, 2)] / norm[:, None]
+    packed[:, :6] = cov / norm[:, None]
     rgb = sh[:, :9].reshape(n, min(9, sh.shape[1]) * 3)
     packed[:, 6:6+rgb.shape[1]] = np.clip(rgb, -65504, 65504)
     packed[:, 34] = np.minimum(np.sqrt(norm), 65504)

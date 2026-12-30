@@ -12,16 +12,18 @@ from PIL import Image
 
 if __package__:
     from .frame_source import Calibration, ReplicaSource, RgbdInput, IDENTITY
-    from .gaussian_stream import MapState, StreamServer, Kind, pack_gaussians
+    from .gaussian_stream import MapState, StreamServer, Kind, Tag, Block, pack_gaussians, pack_covariance
     from .rgbd_stream import RgbdServer, read_frame
     from .test_gaussian_stream import connect, receive
-    from .trainer_bridge import TrainerBridge, live_map_bytes, unpack_live_map, LIVE_MAP_LAYOUT
+    from .trainer_bridge import TrainerBridge
+    from .gpsslam_adapter import live_map_bytes, unpack_live_map, LIVE_MAP_LAYOUT
 else:
     from frame_source import Calibration, ReplicaSource, RgbdInput, IDENTITY
-    from gaussian_stream import MapState, StreamServer, Kind, pack_gaussians
+    from gaussian_stream import MapState, StreamServer, Kind, Tag, Block, pack_gaussians, pack_covariance
     from rgbd_stream import RgbdServer, read_frame
     from test_gaussian_stream import connect, receive
-    from trainer_bridge import TrainerBridge, live_map_bytes, unpack_live_map, LIVE_MAP_LAYOUT
+    from trainer_bridge import TrainerBridge
+    from gpsslam_adapter import live_map_bytes, unpack_live_map, LIVE_MAP_LAYOUT
 
 
 class TrainerTests(unittest.TestCase):
@@ -45,6 +47,40 @@ class TrainerTests(unittest.TestCase):
         bridge.on_input(3, self.photo(5))
         self.assertEqual(self.state.revision, 0)
 
+    def test_native_covariance_matches_scale_rotation(self):
+        xyz = [[1., 2., 3.]]
+        sh = np.full((1,9,3), .25)
+        expected = pack_gaussians(xyz, [0.], np.log([[.02,.04,.01]]), [[1,0,0,0]], sh)
+        for cov in (np.diag([.0004,.0016,.0001])[None], [[.0004,0,0,.0016,0,.0001]]):
+            c, p = pack_covariance(xyz, [.5], cov, sh)
+            np.testing.assert_array_equal(c, expected[0])
+            np.testing.assert_array_equal(p, expected[1])
+        for bad in ([[-1,0,0,1,0,1]], [[[1,0,0],[1,1,0],[0,0,1]]]):
+            with self.assertRaises(ValueError):
+                pack_covariance(xyz,[.5],bad,sh)
+
+    def test_same_camera_frame_multiple_optimizations_and_native_blocks(self):
+        c,p = pack_covariance([[1,2,3]], [.5], [[1,0,0,1,0,1]], [[[.1,.2,.3]]])
+        full = TrainerBridge(self.state,None,self.calibration)
+        full.on_input(7,self.photo(10))
+        self.assertEqual(full.publish(7,c,p),1)
+        self.assertEqual(full.publish(7,c,p),1)
+        c[0,3] = .3
+        self.assertEqual(full.publish(7,c,p),2)
+        self.assertEqual(self.state.packet_after(1).source,(10,100010))
+        state = MapState(IDENTITY)
+        blocks = TrainerBridge(state,None,self.calibration)
+        blocks.on_input(7,self.photo(10))
+        blocks.publish_blocks(7,[Block(5,c,p), Block(8,c,p)])
+        blocks.publish_blocks(7,[Block.delete(5)],tag=Tag.CORRECT,base_revision=1)
+        self.assertEqual(state.packet_after(1).tag,Tag.CORRECT)
+        self.assertEqual(state.packet_after(1).source,(10,100010))
+        self.assertEqual([x.block_id for x in state.packet_after(0).blocks],[8])
+        with self.assertRaisesRegex(ValueError,"stale base"):
+            blocks.publish_blocks(7,[Block(5,c,p)],base_revision=1)
+        with self.assertRaisesRegex(ValueError,"one map update mode"):
+            blocks.publish(7,c,p)
+
     def test_padded_live_map_units_and_limits(self):
         c = np.zeros((1024,4), "<f4")
         p = np.zeros((256,36), "<f2")
@@ -53,23 +89,26 @@ class TrainerTests(unittest.TestCase):
         p[0,6:33] = np.arange(27)
         raw = c.tobytes()+p.tobytes()
         self.assertEqual(len(raw),live_map_bytes(1,1))
-        centers,packed = unpack_live_map(1,raw,1)
+        contract = dict(layout=LIVE_MAP_LAYOUT, covariance_unit="cm2")
+        centers,packed = unpack_live_map(1,raw,1,**contract)
         np.testing.assert_array_equal(centers,c[:1])
         np.testing.assert_array_equal(packed[0,6:33],p[0,6:33])
         np.testing.assert_allclose(packed[0,:6].astype(float)*float(packed[0,34])**2,
                                    np.array([4,1,0,9,0,1])*.0001,rtol=.001)
         for n,b in ((1,raw[:-1]), (1,raw+b"0"),(0,raw),(2,raw)):
             with self.assertRaises(ValueError):
-                unpack_live_map(n,b,1)
+                unpack_live_map(n,b,1,**contract)
         for index,value in ((35,1),(3,np.inf),(1,np.nan)):
             bad = p.copy()
             bad[0,index] = value
             with self.assertRaises(ValueError):
-                unpack_live_map(1,c.tobytes()+bad.tobytes(),1)
+                unpack_live_map(1,c.tobytes()+bad.tobytes(),1,**contract)
+        with self.assertRaises(TypeError):
+            unpack_live_map(1, raw, 1)
         with self.assertRaises(ValueError):
-            unpack_live_map(1, raw, 1, covariance_unit="m2")
+            unpack_live_map(1, raw, 1, layout=LIVE_MAP_LAYOUT, covariance_unit="m2")
         with self.assertRaises(ValueError):
-            unpack_live_map(1, raw, 1, layout="other")
+            unpack_live_map(1, raw, 1, layout="other", covariance_unit="cm2")
 
     def test_older_training_step_retains_capture_metadata_and_sh(self):
         with ExitStack() as stack:
@@ -99,7 +138,7 @@ class TrainerTests(unittest.TestCase):
                 self.assertEqual(struct.unpack_from("<QQ",body),(frame_id,100000+frame_id))
                 self.assertEqual(header[2],self.state.session.bytes)
                 self.assertEqual(bytes(blocks[0][1]),c.tobytes()+p.tobytes())
-            with self.assertRaisesRegex(ValueError,"duplicate"):
+            with self.assertRaisesRegex(ValueError,"out-of-order"):
                 adapter.publish(2,c,p)
             self.state.finish()
             self.assertEqual(receive(reader)[0][0], Kind.COMPLETE)
@@ -123,7 +162,8 @@ class TrainerTests(unittest.TestCase):
             adapter = TrainerBridge(state,video,src.calibration)
             adapter.on_input(step,photo)
             raw = path.read_bytes()
-            adapter.publish_live_map(step,count,raw)
+            adapter.publish(step, *unpack_live_map(count, raw, state.max_points,
+                                                  layout=LIVE_MAP_LAYOUT, covariance_unit="cm2"))
             state.finish()
             pair = read_frame(monitor)
             header,blocks,body = receive(reader)

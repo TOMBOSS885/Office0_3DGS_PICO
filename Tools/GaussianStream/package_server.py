@@ -8,7 +8,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 FILES = ("camera_relay.py", "frame_source.py", "full_map.py", "gaussian_fusion.py",
          "gaussian_stream.py", "map_server.py", "odometry.py", "realsense_source.py",
-         "rgbd_stream.py", "trainer_bridge.py", "requirements.txt", "README.md")
+         "rgbd_stream.py", "trainer_bridge.py", "gpsslam_adapter.py", "requirements.txt", "README.md")
 
 
 def build():
