@@ -128,6 +128,38 @@ class GpsTests(unittest.TestCase):
         self.assertEqual(received, [3, 5, 6, 8, 10, 11, 12])
         self.assertEqual(self.mapper.mapped, 7)
 
+    def test_bounded_capture_cancels_a_blocked_camera_read(self):
+        started = threading.Event()
+        cancelled = threading.Event()
+
+        class BlockedSource:
+            def read(self):
+                started.set()
+                if not cancelled.wait(2):
+                    raise TimeoutError("test source was not cancelled")
+                raise InterruptedError("test source cancelled")
+            def cancel(self):
+                cancelled.set()
+
+        manager = gps.capture_ahead(BlockedSource(), self.mapper.bridge, 12, 1, threading.Event())
+        pairs = manager.__enter__()
+        failure = []
+        worker = threading.Thread(target=lambda: self._next_capture(pairs, failure), daemon=True)
+        worker.start()
+        self.assertTrue(started.wait(1))
+        manager.__exit__(None, None, None)
+        worker.join(1)
+        self.assertFalse(worker.is_alive())
+        self.assertTrue(cancelled.is_set())
+        self.assertTrue(failure and isinstance(failure[0], InterruptedError))
+
+    @staticmethod
+    def _next_capture(pairs, failure):
+        try:
+            next(pairs)
+        except BaseException as exc:
+            failure.append(exc)
+
     def test_protection_on_start_and_during_blocked_io(self):
         for headroom in ((10239, 7000), (11000, 6143)):
             with patch.object(runtime, "memory_mib", return_value=headroom), self.assertRaises(MemoryError):

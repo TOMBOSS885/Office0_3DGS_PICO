@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import math
+import threading
 import time
 
 import numpy as np
@@ -53,6 +54,7 @@ class RealSenseSource:
         self._warmup_us = round(warmup_seconds * 1_000_000)
         self.require_device_clock = require_device_clock
         self._pipeline = None
+        self._cancel = threading.Event()
 
     def __enter__(self) -> RealSenseSource:
         if self._pipeline is not None:
@@ -82,6 +84,7 @@ class RealSenseSource:
             pipeline.stop()
             raise
         self._rs, self._pipeline = rs, pipeline
+        self._cancel.clear()
         self._next_id = 0
         self._last_pair = None
         self._last_numbers = None
@@ -91,18 +94,24 @@ class RealSenseSource:
         return self
 
     def __exit__(self, *exc):
+        self.cancel()
         pipeline, self._pipeline = self._pipeline, None
         self._align = None
-        pipeline.stop()
+        if pipeline is not None:
+            pipeline.stop()
+
+    def cancel(self):
+        """Make a blocked frame read return before pipeline teardown."""
+        self._cancel.set()
 
     def read(self) -> RgbdInput:
-        """Wait up to five seconds in total, skipping incomplete or stale pairs."""
+        """Wait up to five seconds in total, with cancelable 250 ms slices."""
         if self._pipeline is None:
             raise RuntimeError("RealSense source is not open")
         deadline = time.monotonic() + _TIMEOUT_S
         reason = "no frameset"
-        while (remaining := deadline - time.monotonic()) > 0:
-            ok, frames = self._pipeline.try_wait_for_frames(math.ceil(remaining * 1000))
+        while (remaining := deadline - time.monotonic()) > 0 and not self._cancel.is_set():
+            ok, frames = self._pipeline.try_wait_for_frames(math.ceil(min(remaining, .25) * 1000))
             if not ok:
                 break
             color, depth = frames.get_color_frame(), frames.get_depth_frame()
@@ -185,4 +194,6 @@ class RealSenseSource:
                                rgb=rgb.copy(), depth=z.copy())
             self._next_id += 1
             return result
+        if self._cancel.is_set():
+            raise InterruptedError("RealSense source cancelled")
         raise TimeoutError(f"RealSense RGB-D read timed out after {_TIMEOUT_S}s: {reason}")

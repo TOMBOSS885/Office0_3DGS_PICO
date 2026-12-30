@@ -117,6 +117,12 @@ def capture_ahead(source, bridge, fps, total, stop):
             yield pairs()
         finally:
             closing.set()
+            cancel = getattr(source, "cancel", None)
+            if callable(cancel):
+                try:
+                    cancel()
+                except Exception as exc:
+                    log.debug("camera cancel failed: %s", exc)
 
 
 def read_event(pipe):

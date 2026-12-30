@@ -135,13 +135,20 @@ class RemoteCamera:
             return RgbdInput(frame.frame_id, frame.timestamp_us, np.asarray(color.convert("RGB")),
                              np.asarray(z, dtype=np.uint16), jpeg=frame.rgb_jpeg, png=frame.depth_png)
 
-    def __exit__(self, *exc):
+    def cancel(self):
+        """Interrupt a blocked mapper read before the outer context exits."""
         self.closing.set()
         with self.ready:
             self.ready.notify_all()
-        try: self.sock.shutdown(socket.SHUT_RDWR)
-        except OSError: pass
-        self.sock.close()
+        sock = self.sock
+        if sock is not None:
+            try: sock.shutdown(socket.SHUT_RDWR)
+            except OSError: pass
+            try: sock.close()
+            except OSError: pass
+
+    def __exit__(self, *exc):
+        self.cancel()
         self.thread.join(timeout=3.5)
 
 

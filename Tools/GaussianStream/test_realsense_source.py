@@ -155,7 +155,7 @@ class RealSenseTests(unittest.TestCase):
             clock.monotonic.side_effect = [1, 1, 5.75, 6]
             with self.assertRaisesRegex(TimeoutError, "skew"):
                 camera.read()
-        self.assertEqual(self.pipe.try_wait_for_frames.call_args_list, [call(5000), call(250)])
+        self.assertEqual(self.pipe.try_wait_for_frames.call_args_list, [call(250), call(250)])
 
     def test_stop_after_invalid_calibration_or_usb_error(self):
         self.sensor.get_depth_scale.return_value = 0
