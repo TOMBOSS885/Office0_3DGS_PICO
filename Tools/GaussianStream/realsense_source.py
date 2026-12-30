@@ -113,7 +113,7 @@ class RealSenseSource:
         while (remaining := deadline - time.monotonic()) > 0 and not self._cancel.is_set():
             ok, frames = self._pipeline.try_wait_for_frames(math.ceil(min(remaining, .25) * 1000))
             if not ok:
-                break
+                continue
             color, depth = frames.get_color_frame(), frames.get_depth_frame()
             if not color or not depth:
                 reason = "incomplete frameset"

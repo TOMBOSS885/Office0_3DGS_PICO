@@ -74,6 +74,14 @@ class RealSenseTests(unittest.TestCase):
         np.testing.assert_array_equal(result.rgb, np.full((3, 4, 3), [221, 12, 3], np.uint8), strict=True)
         np.testing.assert_array_equal(result.depth, np.full((3, 4), 4000, np.uint16), strict=True)
 
+    def test_initial_frame_timeout_is_retried_until_deadline(self):
+        pair = frames(123.456, 124)
+        self.pipe.try_wait_for_frames.side_effect = [(False, None), (True, pair), (False, None)]
+        with self.camera as camera:
+            result = camera.read()
+        self.assertEqual(result.frame_id, 0)
+        self.assertEqual(self.pipe.try_wait_for_frames.call_count, 2)
+
     def test_skip_missing_mixed_clocks_skew_and_reused_depth(self):
         missing, mixed = frames(10), frames(20)
         missing.get_depth_frame = lambda: None
@@ -131,7 +139,13 @@ class RealSenseTests(unittest.TestCase):
         for frame in (invalid.get_color_frame(), invalid.get_depth_frame()):
             frame.supports_frame_metadata.return_value = True
             frame.get_frame_metadata.return_value = -1
-        self.feed(frames(1.7e12, domain="system_time"), pair, invalid)
+        queued = iter([
+            (True, frames(1.7e12, domain="system_time")), (True, pair), (True, invalid)
+        ])
+        def wait_for_frames(_):
+            try: return next(queued)
+            except StopIteration: return False, None
+        self.pipe.try_wait_for_frames.side_effect = wait_for_frames
         with source.RealSenseSource(4, 3, require_device_clock=True, warmup_seconds=0) as camera:
             with self.assertRaisesRegex(TimeoutError, "device timestamps"):
                 camera.read()
