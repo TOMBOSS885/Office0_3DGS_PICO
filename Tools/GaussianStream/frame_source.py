@@ -39,7 +39,7 @@ class RgbdInput:
 
 class ReplicaSource:
     """Read one numbered RGB, depth and camera-to-world matrix at a time."""
-    def __init__(self, path, calibration, start=0, frames=0, dataset_pose=True):
+    def __init__(self, path, calibration, start=0, frames=0, dataset_pose=True, *, level_first=False):
         self.path = Path(path)
         self.calibration = calibration
         if not (self.path / "camera").is_dir() or not (self.path / "depth").is_dir():
@@ -55,7 +55,9 @@ class ReplicaSource:
         self.dataset_pose = dataset_pose
         self.index = start
         self.placement = IDENTITY
-        if not dataset_pose:
+        # A tracker works in the first optical frame. Optional gravity alignment
+        # affects only the viewer's fixed transform, never the training inputs.
+        if not dataset_pose and not (level_first and (self.path / "camera" / f"pose{start:06d}.txt").is_file()):
             return
         first = self.pose(start)
         self.origin = first[:3, 3].copy()
@@ -68,7 +70,12 @@ class ReplicaSource:
         self.basis = np.array([[f[1], -f[0], 0], [0, 0, -1], f], np.float32)
         look = self.basis @ first[:3, 2]
         look[1] *= -1
-        self.placement = Pose((0,1.6,0), (0,0,1), (0,1,0), (0,1.6,0), tuple(look))
+        if not dataset_pose:
+            flip = np.diag([1., -1., 1.])
+            rotation = flip @ self.basis @ first[:3, :3] @ flip
+            self.placement = Pose(IDENTITY.translation, rotation[:, 2], rotation[:, 1], IDENTITY.eye, look)
+        else:
+            self.placement = Pose(IDENTITY.translation, IDENTITY.forward, IDENTITY.up, IDENTITY.eye, look)
 
     def pose(self, i):
         path = self.path / "camera" / f"pose{i:06d}.txt"

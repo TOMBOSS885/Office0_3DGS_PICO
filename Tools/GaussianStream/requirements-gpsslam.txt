@@ -1,0 +1,3 @@
+# Add to requirements.txt on the mapping host with the native live trainer.
+PyYAML>=6,<7
+pywin32>=306; sys_platform == "win32"

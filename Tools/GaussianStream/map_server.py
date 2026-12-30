@@ -14,12 +14,12 @@ import time
 if __package__:
     from .frame_source import Calibration, ReplicaSource, IDENTITY
     from .gaussian_stream import MapState, StreamServer, Tag
-    from .gaussian_fusion import GaussianFusion
+    from .gpsslam_mapper import GpsSlamMapper
     from .rgbd_stream import RgbdServer
 else:
     from frame_source import Calibration, ReplicaSource, IDENTITY
     from gaussian_stream import MapState, StreamServer, Tag
-    from gaussian_fusion import GaussianFusion
+    from gpsslam_mapper import GpsSlamMapper
     from rgbd_stream import RgbdServer
 
 log = logging.getLogger("mapping")
@@ -46,12 +46,33 @@ def open_camera(args, stack):
     if not args.rgbd_dir:
         raise ValueError("Office0 requires --rgbd-dir pointing to the input directory")
     calibration = Calibration(tuple(args.intrinsics), args.depth_units, *(args.shape or (1200, 680)))
-    return ReplicaSource(args.rgbd_dir, calibration, args.start, args.frames, args.tracking == "dataset")
+    return ReplicaSource(args.rgbd_dir, calibration, args.start, args.frames,
+                         args.tracking == "dataset", level_first=args.tracking == "internal")
 
 
 class MappingPipeline:
     """One calibrated stream, one pose provider, one map. No per-source fusion path."""
+    @staticmethod
+    def options(parser):
+        parser.add_argument("--tracking", choices=("dataset", "odometry"),
+                            help="Fusion only: dataset poses on Office0, otherwise RGB-D odometry")
+        parser.add_argument("--stride", type=int, default=7)
+        parser.add_argument("--voxel-mm", type=int, default=16)
+
+    @staticmethod
+    def configure(args):
+        if not (2 <= args.stride <= 40 and 5 <= args.voxel_mm <= 100):
+            raise ValueError("无效的表面融合参数")
+        args.tracking = args.tracking or ("dataset" if args.source == "office0" else "odometry")
+        if args.source != "office0" and args.tracking == "dataset":
+            raise ValueError("dataset poses only exist in Office0")
+
     def __init__(self, source, state, video, args):
+        if __package__:
+            from .gaussian_fusion import GaussianFusion
+        else:
+            from gaussian_fusion import GaussianFusion
+        log.info("fusion_config stride=%d voxel_mm=%d", args.stride, args.voxel_mm)
         self.state, self.video = state, video
         self.calibration = source.calibration
         self.mapper = GaussianFusion(intrinsics=self.calibration.intrinsics, voxel_size=args.voxel_mm/1000,
@@ -154,16 +175,21 @@ class MappingPipeline:
             stop.wait(max(0, 1/fps - (now-tick)))
 
 
+# Each backend owns its options and run loop, never the camera or TCP listeners.
+# New algorithms can publish full arrays or block edits via TrainerBridge.
+MAPPERS = {"fusion": MappingPipeline, "gpsslam": GpsSlamMapper}
+
+
 def serve(args, stop):
     if not (1 <= args.max_points <= 4_000_000 and 1 <= args.fps <= 60 and
-            1 <= args.batch <= 120 and 2 <= args.stride <= 40 and 5 <= args.voxel_mm <= 100 and
+            1 <= args.batch <= 120 and
             args.start >= 0 and args.frames >= 0 and math.isfinite(args.depth_units) and args.depth_units > 0):
         raise ValueError("无效的点数、采集、标定或建图参数")
     if args.shape and (min(args.shape) < 3 or max(args.shape) > 4096):
         raise ValueError("unsupported resolution")
-    args.tracking = args.tracking or ("dataset" if args.source == "office0" else "odometry")
-    if args.source != "office0" and args.tracking == "dataset":
-        raise ValueError("dataset poses only exist in Office0")
+    name = getattr(args, "mapper", "fusion")
+    backend = MAPPERS[name]
+    backend.configure(args)
     with ExitStack() as stack:
         # Start finite playback only after a viewer has connected. A real device
         # can keep mapping across viewer disconnects. Rejoin gets a full snapshot.
@@ -171,7 +197,7 @@ def serve(args, stop):
         state = MapState(source.placement if source else IDENTITY, max_points=args.max_points)
         server = stack.enter_context(StreamServer(state, args.bind, args.port, protocol=args.protocol,
                                                   send_timeout=args.send_timeout,
-                                                  announce_camera=not args.no_preview))
+                                                  announce_camera=not args.no_preview or args.tracking == "internal"))
         print(f"READY {server.port}", flush=True)
         video = None
         if not args.no_preview:
@@ -181,8 +207,8 @@ def serve(args, stop):
             except (OSError,ValueError) as exc:
                 log.warning("RGB-D preview disabled: %s", exc)
         log.info("listen bind=%s port=%d session=%s protocol=%s", args.bind, server.port, state.session.hex, args.protocol)
-        log.info("source=%s pose=%s fps=%d batch=%d stride=%d voxel_mm=%d max_points=%d",
-                 args.source, args.tracking, args.fps, args.batch, args.stride, args.voxel_mm, args.max_points)
+        log.info("source=%s pose=%s fps=%d batch=%d mapper=%s max_points=%d",
+                 args.source, args.tracking, args.fps, args.batch, name, args.max_points)
         if source is not None or args.frames:
             while not server.connected.wait(.1):
                 if stop.is_set(): return
@@ -192,7 +218,7 @@ def serve(args, stop):
             if source is None:
                 source = open_camera(args, capture)
             log.info("calibration=%s", source.calibration)
-            MappingPipeline(source, state, video, args).run(source, args.fps, stop)
+            backend(source, state, video, args).run(source, args.fps, stop)
         if stop.is_set(): return
         log.info("source released session=%s lastRevision=%d", state.session.hex, state.revision)
         while not stop.wait(.25):
@@ -210,11 +236,13 @@ def monitor(stop):
         stop.set()
 
 
-def main(argv=None):
+def arguments(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--source", choices=("office0", "realsense", "upstream"), default="office0")
     parser.add_argument("--rgbd-dir", type=Path)
-    parser.add_argument("--tracking", choices=("dataset", "odometry"), help="Default: dataset for Office0, odometry for live RGB-D")
+    parser.add_argument("--mapper", choices=MAPPERS, default="fusion")
+    for name, backend in MAPPERS.items():
+        backend.options(parser.add_argument_group(name))
     parser.add_argument("--serial", help="optional RealSense serial")
     parser.add_argument("--device-clock-only", action="store_true", help="USB: reject SDK system_time pairs")
     parser.add_argument("--sensor-fps", type=int, default=30)
@@ -234,14 +262,16 @@ def main(argv=None):
     parser.add_argument("--batch", type=int, default=12)
     parser.add_argument("--frames", type=int, default=0, help="0 processes the whole sequence")
     parser.add_argument("--start", type=int, default=0)
-    parser.add_argument("--stride", type=int, default=7)
-    parser.add_argument("--voxel-mm", type=int, default=16)
     parser.add_argument("--max-points", type=int, default=1_000_000)
     parser.add_argument("--intrinsics", nargs=4, type=float, default=Calibration.intrinsics)
     parser.add_argument("--shape", nargs=2, type=int, help="width height, default Office0 1200 680 or RealSense 640 480")
     parser.add_argument("--depth-units", type=float, default=6553.5)
     parser.add_argument("--managed", action="store_true")
-    args = parser.parse_args(argv)
+    return parser.parse_args(argv)
+
+
+def main(argv=None):
+    args = arguments(argv)
     logging.basicConfig(stream=sys.stdout, level=logging.INFO,
                         format="%(asctime)s.%(msecs)03d %(levelname)s %(message)s",
                         datefmt="%Y-%m-%dT%H:%M:%S")
