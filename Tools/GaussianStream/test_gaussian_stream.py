@@ -163,6 +163,20 @@ class PackingTests(unittest.TestCase):
 
 
 class StateTests(unittest.TestCase):
+    def test_transient_cell_does_not_force_full_resync(self):
+        state = gs.MapState(POSE)
+        initial = [block(10,n=50000),block(11)]
+        state.publish_snapshot(initial)
+        state.publish_delta([block(12)])
+        state.publish_delta([gs.Block.delete(12)],source=(20,700))
+        state.finish()
+        pkt = state.packet_after(1, known={10,11})
+        self.assertEqual((pkt.kind,pkt.base_revision,pkt.revision,pkt.source),(2,1,3,(20,700)))
+        self.assertEqual(pkt.blocks,(initial[1],))
+        self.assertEqual(sum(map(len,pkt.chunks("gsp2"))),104)
+        self.assertEqual(state.packet_after(3).kind,gs.Kind.COMPLETE)
+        self.assertEqual(state.packet_after(0).blocks,tuple(initial))
+
     def test_cumulative_delta_deletes_readd_and_snapshot_boundary(self):
         state = gs.MapState(POSE)
         state.publish_snapshot([block(1), block(2), block(3), block(4)])

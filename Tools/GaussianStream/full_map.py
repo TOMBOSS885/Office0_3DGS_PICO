@@ -38,13 +38,25 @@ class FullMapPublisher:
         if c.shape != (n, 4) or p.shape != (n, 36):
             raise ValueError("expected pack_gaussians centers[n,4] and packed[n,36]")
 
-        # Tuple keys avoid collision-prone spatial hashes. The XYZ tie-break
-        # makes exported array reordering harmless for distinct centers.
+        # Sorting by XYZ handles most trainer reorders. A split can leave two
+        # co-located Gaussians with different color, shape or opacity. Sort
+        # just those ties on their exact bytes to avoid false cell updates.
         xyz = c[:, :3]
         grid = np.floor(xyz / self._width)
         if not np.isfinite(grid).all():
             raise ValueError("nonfinite Gaussian or cell address")
         order = np.lexsort((*xyz.T, *grid.T))
+        sorted_xyz = xyz[order]
+        same = (sorted_xyz[1:] == sorted_xyz[:-1]).all(axis=1)
+        if same.any():
+            adjacent = np.flatnonzero(same)
+            ties = np.union1d(adjacent, adjacent + 1)
+            rows = order[ties]
+            groups = np.r_[0, (~same).cumsum()][ties]
+            attributes = p[rows].view("V72").ravel()
+            centers_bits = c[rows].view("V16").ravel()
+            order[ties] = rows[np.lexsort((attributes, centers_bits, groups))]
+        del sorted_xyz
         grid = grid[order]
         starts = np.r_[0, np.flatnonzero((grid[1:] != grid[:-1]).any(axis=1)) + 1]
         if len(starts) > MAX_BLOCKS:

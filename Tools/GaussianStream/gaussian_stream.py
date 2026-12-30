@@ -416,8 +416,14 @@ class MapState:
         # A transient add+delete needs no tombstone.
         blocks = [b for key, b in current.items() if versions[key] > last]
         removed = known.difference(current)
-        if (len(blocks) == len(current) or
-                not 0 < len(blocks) + len(removed) <= MAX_BLOCKS):
+        if not blocks and not removed:
+            # Only transient cells were added and removed while this viewer
+            # was behind. GSP2 disallows empty deltas. Reassert the smallest
+            # existing block so the viewer advances to the true final cursor.
+            smallest = min(current.values(), key=lambda b: len(b.encoded))
+            return Packet(Kind.DELTA, Tag.NORMAL, self.session, snapshot.revision,
+                          last, (smallest,), source=snapshot.source)
+        if len(blocks) == len(current) or len(blocks) + len(removed) > MAX_BLOCKS:
             return snapshot
         # Many deletions can cost more than the unchanged part of a small map.
         if 8 * len(removed) >= len(snapshot.pose) + sum(

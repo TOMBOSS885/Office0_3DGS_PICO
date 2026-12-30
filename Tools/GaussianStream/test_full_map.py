@@ -44,6 +44,17 @@ class FullMapTests(unittest.TestCase):
         self.assertEqual(sum(b.count for b in self.state.packet_after(0).blocks),4)
         self.assertEqual([b.count for b in first.blocks],[1,2,1])
 
+    def test_reordering_coincident_gaussians_does_not_resend(self):
+        self.c[1] = self.c[0]
+        self.c[3] = self.c[2]
+        self.c[3,3] = .25
+        self.p[0,12] = .9
+        self.assertEqual(self.export.publish(self.c, self.p),1)
+        self.assertEqual(self.export.publish(self.c[::-1], self.p[::-1]),1)
+        self.p[0,12] = .91
+        self.assertEqual(self.export.publish(self.c[::-1], self.p[::-1]),2)
+        self.assertEqual(len(self.state.packet_after(1).blocks),1)
+
     def test_failed_export_does_not_change_map_or_cell_ids(self):
         self.export.publish(self.c,self.p)
         initial = self.state.packet_after(0)
