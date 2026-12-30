@@ -35,7 +35,7 @@ def relay_server(calibration, bind, port, fps):
 
 class RemoteCamera:
     """Drain a moving camera continuously. Only the latest complete sample is queued."""
-    def __init__(self, host, port):
+    def __init__(self, host, port, stop_event=None):
         self.address = (host, port)
         self.ready = threading.Condition()
         self.pending = self.failure = None
@@ -43,6 +43,23 @@ class RemoteCamera:
         self.sock = None
         self.calibration = None
         self.reconnects = 0
+        self.stop_event = stop_event
+
+    def _cancelled(self):
+        return self.closing.is_set() or (self.stop_event is not None and self.stop_event.is_set())
+
+    def _wait_retry(self, seconds):
+        if self.stop_event is not None:
+            return self.stop_event.wait(seconds) or self.closing.is_set()
+        return self.closing.wait(seconds)
+
+    def _close_socket(self):
+        sock = self.sock
+        if sock is not None:
+            try: sock.shutdown(socket.SHUT_RDWR)
+            except OSError: pass
+            try: sock.close()
+            except OSError: pass
 
     def _connect(self):
         sock = socket.create_connection(self.address, timeout=3)
@@ -64,7 +81,19 @@ class RemoteCamera:
             raise
 
     def __enter__(self):
-        self._connect()
+        failures = 0
+        while not self._cancelled():
+            try:
+                self._connect()
+                break
+            except (EOFError, OSError) as exc:
+                failures += 1
+                self._close_socket()
+                log.warning("camera initial retry=%d reason=%s", failures, exc)
+                if self._wait_retry(min(2.0, .25 * 2 ** min(failures - 1, 3))):
+                    break
+        if self._cancelled():
+            raise InterruptedError("camera closing")
         self.thread = threading.Thread(target=self._receive, daemon=True, name="camera-input")
         try:
             self.thread.start()
@@ -92,7 +121,7 @@ class RemoteCamera:
                         # Calibration and identity failures stay terminal.
                         raise ConnectionError(f"invalid camera packet: {exc}") from exc
                 except (EOFError, OSError) as exc:
-                    self.sock.close()
+                    self._close_socket()
                     if self.closing.is_set():
                         return
                     failures += 1
@@ -149,7 +178,8 @@ class RemoteCamera:
 
     def __exit__(self, *exc):
         self.cancel()
-        self.thread.join(timeout=3.5)
+        if getattr(self, "thread", None) is not None:
+            self.thread.join(timeout=3.5)
 
 
 def main():

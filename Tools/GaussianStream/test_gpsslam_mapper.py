@@ -173,7 +173,7 @@ class GpsTests(unittest.TestCase):
         watch = runtime.TrainerRuntime.__new__(runtime.TrainerRuntime)
         proc = Mock()
         proc.poll.return_value = None
-        with patch.object(runtime, "memory_mib", return_value=(5000, 9000)):
+        with patch.object(runtime, "memory_mib", return_value=(9000, 9000)):
             watch._watch(proc, threading.Event(), threading.Event())
         proc.kill.assert_called_once()
         self.assertIsInstance(watch.failure, MemoryError)

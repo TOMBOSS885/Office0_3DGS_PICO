@@ -5,6 +5,7 @@ import threading
 import time
 import unittest
 import uuid
+from unittest.mock import patch
 
 import numpy as np
 from PIL import Image
@@ -32,6 +33,21 @@ def encode(image, fmt):
 
 
 class PreviewTests(unittest.TestCase):
+    def test_complete_stops_the_preview_monitor(self):
+        class Raw:
+            def readline(self, _):
+                if self.done:
+                    return b""
+                self.done = True
+                return b"complete\n"
+            done = False
+        class Stdin:
+            buffer = type("Buffer", (), {"raw": Raw()})()
+        feed = type("Feed", (), {"complete": threading.Event(), "stop": threading.Event()})()
+        with patch.object(preview.sys, "stdin", Stdin()):
+            preview.monitor_stdin(feed)
+        self.assertTrue(feed.complete.is_set())
+        self.assertTrue(feed.stop.is_set())
     def test_depth_conversion_palette_and_scale(self):
         rgb, z = pair()
         frame = RgbdFrame(uuid.uuid4(), 11, 0, 3, encode(rgb, "JPEG"), encode(z, "PNG"), 1000)

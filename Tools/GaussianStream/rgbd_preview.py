@@ -137,6 +137,7 @@ def monitor_stdin(feed):
         while line := sys.stdin.buffer.raw.readline(128):
             if line.strip() == b"complete":
                 feed.complete.set()
+                feed.stop.set()
             elif line.strip() == b"stop":
                 break
     except OSError:

@@ -42,7 +42,8 @@ def open_camera(args, stack):
             from camera_relay import RemoteCamera
         if not args.camera_host:
             raise ValueError("upstream mode requires --camera-host")
-        return stack.enter_context(RemoteCamera(args.camera_host, args.camera_port))
+        return stack.enter_context(RemoteCamera(args.camera_host, args.camera_port,
+                                                 getattr(args, "stop_event", None)))
     if not args.rgbd_dir:
         raise ValueError("Office0 requires --rgbd-dir pointing to the input directory")
     calibration = Calibration(tuple(args.intrinsics), args.depth_units, *(args.shape or (1200, 680)))
@@ -190,6 +191,7 @@ def serve(args, stop):
     name = getattr(args, "mapper", "fusion")
     backend = MAPPERS[name]
     backend.configure(args)
+    args.stop_event = stop
     with ExitStack() as stack:
         # Start finite playback only after a viewer has connected. A real device
         # can keep mapping across viewer disconnects. Rejoin gets a full snapshot.

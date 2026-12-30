@@ -29,7 +29,10 @@ def memory_mib():
 def check_memory(start=False, extra_bytes=0):
     commit, ram = memory_mib()
     budget = (extra_bytes + MIB - 1) // MIB
-    minimum = (10240, 6144) if start else (5120 + budget, 3072 + budget)
+    # Keep the startup reserve while the native trainer is active. The old
+    # 5/3 GiB runtime floor allowed the same low-commit failure that this
+    # project is explicitly protecting against.
+    minimum = (10240 + budget, 6144 + budget)
     if commit < minimum[0] or ram < minimum[1]:
         raise MemoryError(f"GPS-SLAM 内存保护：可用提交 {commit} MiB，RAM {ram} MiB，"
                           f"需要至少 {minimum[0]} / {minimum[1]} MiB")

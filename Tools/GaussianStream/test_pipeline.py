@@ -10,11 +10,12 @@ import time
 import uuid
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 
 if __package__:
+    from . import camera_relay
     from . import map_server
     from .camera_relay import RemoteCamera, relay_server
     from .frame_source import Calibration, ReplicaSource, IDENTITY
@@ -23,6 +24,7 @@ if __package__:
     from .rgbd_stream import RgbdFrame, RgbdServer, read_frame
     from .test_gaussian_stream import connect, receive
 else:
+    import camera_relay
     import map_server
     from camera_relay import RemoteCamera, relay_server
     from frame_source import Calibration, ReplicaSource, IDENTITY
@@ -33,6 +35,17 @@ else:
 
 
 class PipelineTests(unittest.TestCase):
+    def test_remote_camera_retries_initial_connection(self):
+        camera = RemoteCamera("127.0.0.1", 1)
+        thread = Mock()
+        with (
+                patch.object(camera, "_connect", side_effect=[OSError("late camera"), None]) as connect,
+                patch.object(camera_relay.threading, "Thread", return_value=thread)):
+            camera.__enter__()
+            self.assertEqual(connect.call_count, 2)
+            thread.start.assert_called_once()
+            camera.__exit__()
+            thread.join.assert_called_once()
     def test_finite_input_closes_while_final_map_stays_available(self):
         source_closed = threading.Event()
         stop = threading.Event()
