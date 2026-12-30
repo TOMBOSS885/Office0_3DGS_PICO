@@ -144,6 +144,7 @@ def main():
     parser.add_argument("--bind", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=47651)
     parser.add_argument("--serial")
+    parser.add_argument("--warmup-seconds", type=float, default=.8, help="USB exposure settling time before frame 0")
     parser.add_argument("--device-clock-only", action="store_true", help="USB: reject SDK system_time pairs")
     parser.add_argument("--shape", nargs=2, type=int, default=(640,480))
     parser.add_argument("--fps", type=int, default=15)
@@ -161,7 +162,8 @@ def main():
             else:
                 from realsense_source import RealSenseSource
             camera = stack.enter_context(RealSenseSource(*args.shape, fps=args.fps, serial=args.serial,
-                                                         require_device_clock=args.device_clock_only))
+                                                         require_device_clock=args.device_clock_only,
+                                                         warmup_seconds=args.warmup_seconds))
         c = camera.calibration
         # Capture is already paced by the device or playback clock. A second
         # same-rate clock would coalesce pairs even when the network is idle.
@@ -176,11 +178,9 @@ def main():
             except StopIteration:
                 server.flush(.5)
                 return
+            server.publish_input(frame, c.units)
             if frame.jpeg is not None:
-                server.publish(frame.frame_id, frame.timestamp_us, frame.jpeg, frame.png, c.units)
                 time.sleep(max(0, 1/args.fps-(time.monotonic()-started)))
-            else:
-                server.publish_arrays(frame.frame_id, frame.timestamp_us, frame.rgb, frame.depth, c.units)
             if frame.frame_id % args.fps == 0:
                 log.info("capture id=%d connected=%s", frame.frame_id, server.connected.is_set())
 

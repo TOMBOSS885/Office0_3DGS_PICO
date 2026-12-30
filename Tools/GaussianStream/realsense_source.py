@@ -42,11 +42,15 @@ def _unwrap_us(stamp, reference):
 class RealSenseSource:
     """One reader. IDs count accepted pairs, timestamp_us follows color capture."""
 
-    def __init__(self, width=640, height=480, fps=30, serial=None, *, require_device_clock=False):
+    def __init__(self, width=640, height=480, fps=30, serial=None, *,
+                 require_device_clock=False, warmup_seconds=.8):
         if any(type(n) is not int or n <= 0 for n in (width, height, fps)):
             raise ValueError("width, height and fps must be positive integers")
         self.width, self.height, self.fps = width, height, fps
         self.serial = serial
+        if not 0 <= warmup_seconds <= 3:
+            raise ValueError("warmup_seconds must be in [0, 3]")
+        self._warmup_us = round(warmup_seconds * 1_000_000)
         self.require_device_clock = require_device_clock
         self._pipeline = None
 
@@ -82,6 +86,8 @@ class RealSenseSource:
         self._last_pair = None
         self._last_numbers = None
         self._domain = None
+        self._warmup_start = None
+        self._priming = 0
         return self
 
     def __exit__(self, *exc):
@@ -151,9 +157,6 @@ class RealSenseSource:
                 reason = "aligned frames do not match RGB8/Z16 calibration"
                 continue
 
-            # Never keep SDK frame buffers alive in the downstream queue.
-            result = RgbdInput(frame_id=self._next_id, timestamp_us=rgb_us,
-                               rgb=rgb.copy(), depth=z.copy())
             if self._domain != domain:
                 if system_time:
                     log.warning("RealSense SDK system_time, no hardware sync guarantee, "
@@ -164,6 +167,22 @@ class RealSenseSource:
                 self._domain = domain
             self._last_pair = rgb_us, depth_us
             self._last_numbers = numbers
+            # Auto-exposure can change by several stops as the USB stream
+            # starts. Do not anchor the map or the optical flow to a dark
+            # transient. Use sensor elapsed time, not the mapping/preview FPS.
+            if self._next_id == 0 and self._warmup_us:
+                if self._warmup_start is None:
+                    self._warmup_start = rgb_us
+                elapsed = rgb_us - self._warmup_start
+                if elapsed < self._warmup_us:
+                    self._priming += 1
+                    reason = "waiting for exposure warmup"
+                    continue
+                log.info("RealSense ready warmupPairs=%d elapsedMs=%.1f pairSkewMs=%.2f",
+                         self._priming, elapsed/1000, abs(rgb_us-depth_us)/1000)
+            # Never keep SDK frame buffers alive in the downstream queue.
+            result = RgbdInput(frame_id=self._next_id, timestamp_us=rgb_us,
+                               rgb=rgb.copy(), depth=z.copy())
             self._next_id += 1
             return result
         raise TimeoutError(f"RealSense RGB-D read timed out after {_TIMEOUT_S}s: {reason}")

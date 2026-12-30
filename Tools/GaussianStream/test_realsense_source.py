@@ -44,7 +44,7 @@ class RealSenseTests(unittest.TestCase):
         self.sensor = profile.get_device.return_value.first_depth_sensor.return_value
         self.sensor.get_depth_scale.return_value = 0.00025
         rs.align.return_value.process.side_effect = lambda pair: pair.aligned
-        self.camera = source.RealSenseSource(4, 3)
+        self.camera = source.RealSenseSource(4, 3, warmup_seconds=0)
 
     def feed(self, *pairs):
         self.pipe.try_wait_for_frames.side_effect = [(True, p) for p in pairs] + [(False, None)]
@@ -52,7 +52,7 @@ class RealSenseTests(unittest.TestCase):
     def test_device_config_calibration_alignment_and_owned_arrays(self):
         pair = frames(123.456, 124)
         self.feed(pair)
-        with source.RealSenseSource(4, 3, 15, "1234") as camera:
+        with source.RealSenseSource(4, 3, 15, "1234", warmup_seconds=0) as camera:
             rs, config = self.rs, self.rs.config.return_value
             config.enable_device.assert_called_once_with("1234")
             config.enable_stream.assert_has_calls([
@@ -132,11 +132,22 @@ class RealSenseTests(unittest.TestCase):
             frame.supports_frame_metadata.return_value = True
             frame.get_frame_metadata.return_value = -1
         self.feed(frames(1.7e12, domain="system_time"), pair, invalid)
-        with source.RealSenseSource(4, 3, require_device_clock=True) as camera:
+        with source.RealSenseSource(4, 3, require_device_clock=True, warmup_seconds=0) as camera:
             with self.assertRaisesRegex(TimeoutError, "device timestamps"):
                 camera.read()
             self.feed(frames(34))
             self.assertEqual(camera.read().frame_id, 0)
+
+    def test_usb_warmup_does_not_consume_map_frame_ids(self):
+        self.feed(frames(200), frames(600), frames(999), frames(1000), frames(1033))
+        with source.RealSenseSource(4, 3) as camera, self.assertLogs(source.log, "INFO") as logs:
+            first, second = camera.read(), camera.read()
+        self.assertIn("warmupPairs=3", logs.output[-1])
+        self.assertEqual((first.frame_id, first.timestamp_us), (0, 1000000))
+        self.assertEqual((second.frame_id, second.timestamp_us), (1, 1033000))
+        for value in (float("nan"), -1, 4):
+            with self.assertRaises(ValueError):
+                source.RealSenseSource(warmup_seconds=value)
 
     def test_bad_pairs_share_a_single_read_deadline(self):
         self.feed(frames(10, 30), frames(60, 40), frames(100))

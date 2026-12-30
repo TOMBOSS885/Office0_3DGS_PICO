@@ -5,6 +5,7 @@ import os
 import socket
 import struct
 import time
+import uuid
 from types import SimpleNamespace
 import unittest
 
@@ -27,6 +28,27 @@ else:
 
 
 class PipelineTests(unittest.TestCase):
+    def test_camera_rejects_restarted_session_and_changed_calibration(self):
+        calibration = Calibration((15,15,7,7), 1000, 16,16)
+        rgb = np.zeros((16,16,3), np.uint8)
+        depth = np.full((16,16), 1500, np.uint16)
+        for mismatch in ("camera", "calibration"):
+            with self.subTest(mismatch=mismatch), relay_server(calibration,"127.0.0.1",0,60) as relay:
+                with RemoteCamera("127.0.0.1",relay.port) as camera:
+                    relay.publish_arrays(0,100,rgb,depth,1000)
+                    self.assertEqual(camera.read().frame_id,0)
+                    if mismatch == "camera":
+                        relay.session = uuid.uuid4()
+                        relay.publish_arrays(1,200,rgb,depth,1000)
+                    else:
+                        different = Calibration((14,14,7,7), 1000, 16,16)
+                        relay._preamble = relay_server(different,"127.0.0.1",0,60)._preamble
+                        camera.sock.shutdown(socket.SHUT_RDWR)
+                    camera.thread.join(timeout=3)
+                    self.assertFalse(camera.thread.is_alive())
+                    with self.assertRaisesRegex(ConnectionError, "upstream .* changed"):
+                        camera.read()
+
     def test_upstream_rejoin_ignores_duplicate_and_rejects_rewound_clock(self):
         calibration = Calibration((15,15,7,7), 1000, 16,16)
         rgb = np.zeros((16,16,3), np.uint8)

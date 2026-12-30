@@ -33,7 +33,8 @@ def open_camera(args, stack):
             from realsense_source import RealSenseSource
         width, height = args.shape or (640, 480)
         return stack.enter_context(RealSenseSource(width=width, height=height, fps=args.sensor_fps,
-                                                  serial=args.serial, require_device_clock=args.device_clock_only))
+                                                  serial=args.serial, require_device_clock=args.device_clock_only,
+                                                  warmup_seconds=args.warmup_seconds))
     if args.source == "upstream":
         if __package__:
             from .camera_relay import RemoteCamera
@@ -100,7 +101,8 @@ class MappingPipeline:
         if pose is None:
             self.lost += 1
             if self.tracking:
-                log.warning("tracking lost input=%d, fusion paused", frame.frame_id)
+                log.warning("tracking lost input=%d reason=%s, fusion paused", frame.frame_id,
+                            self.tracker.status if self.tracker else "missing pose")
             self.tracking = False
         else:
             if not self.tracking:
@@ -117,12 +119,7 @@ class MappingPipeline:
         # A dropped pose never freezes the operator's camera view.
         if self.video is not None:
             try:
-                if frame.jpeg is not None and frame.png is not None:
-                    self.video.publish(frame.frame_id, frame.timestamp_us, frame.jpeg, frame.png,
-                                       units, self.state.revision)
-                else:
-                    self.video.publish_arrays(frame.frame_id, frame.timestamp_us, frame.rgb, frame.depth,
-                                              units, self.state.revision)
+                self.video.publish_input(frame, units, self.state.revision)
             except (ValueError, RuntimeError, OSError) as exc:
                 log.warning("preview input=%d %s", frame.frame_id, exc)
 
@@ -189,12 +186,15 @@ def serve(args, stop):
         if source is not None or args.frames:
             while not server.connected.wait(.1):
                 if stop.is_set(): return
-        if source is None:
-            source = open_camera(args, stack)
-        log.info("calibration=%s", source.calibration)
-        pipeline = MappingPipeline(source, state, video, args)
-        pipeline.run(source, args.fps, stop)
+        # A finite job keeps serving the last snapshot for late viewers. It
+        # must not keep the USB device or upstream camera connection open.
+        with ExitStack() as capture:
+            if source is None:
+                source = open_camera(args, capture)
+            log.info("calibration=%s", source.calibration)
+            MappingPipeline(source, state, video, args).run(source, args.fps, stop)
         if stop.is_set(): return
+        log.info("source released session=%s lastRevision=%d", state.session.hex, state.revision)
         while not stop.wait(.25):
             pass
 
@@ -218,6 +218,7 @@ def main(argv=None):
     parser.add_argument("--serial", help="optional RealSense serial")
     parser.add_argument("--device-clock-only", action="store_true", help="USB: reject SDK system_time pairs")
     parser.add_argument("--sensor-fps", type=int, default=30)
+    parser.add_argument("--warmup-seconds", type=float, default=.8, help="USB exposure settling time before frame 0")
     parser.add_argument("--camera-host", help="camera_relay.py host for upstream mode")
     parser.add_argument("--camera-port", type=int, default=47651)
     parser.add_argument("--bind", default="127.0.0.1")
