@@ -24,6 +24,7 @@ namespace RoomXR
         volatile bool stopping;
         volatile string error, status = "正在连接";
         volatile bool complete;
+        volatile bool partial;
         volatile string session, videoSession;
         volatile int revision, received, coalesced;
         // pending = latest has yet to be claimed. A request reserves at most
@@ -42,6 +43,7 @@ namespace RoomXR
         public int Coalesced => coalesced;
         public long Bytes => protocol.Bytes;
         public bool Complete => complete;
+        public bool Partial => partial;
 
         public GaussianReceiver(string host, int port, int maxPoints, Func<long, bool> canAllocate, Action<string> log)
         {
@@ -248,6 +250,7 @@ namespace RoomXR
                     {
                         if (stopping || error != null) return;
                         if (pending) DropRequest();
+                        partial = h.V2 && h.Tag == 1;
                         finished = true;
                         Monitor.PulseAll(gate);
                     }

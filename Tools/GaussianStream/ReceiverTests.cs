@@ -737,10 +737,10 @@ internal static class ReceiverTests
         peer.Drop();
         peer.Accept();
         peer.Send(V2(Packet(A, 1, 9, 0, (44, 1, 71)), 0, 44), 4);
-        peer.Send(V2(Packet(A, 3, 9), 9));
+        peer.Send(V2(Packet(A, 3, 9, 1), 9));
         var final = peer.Take();
         peer.Until(() => peer.Rx.Complete, "GSP2 complete");
-        Check(final.Revision == 9 && final.Count == 1 && final.Centers[0] == 71 && peer.Rx.Received == 3,
+        Check(peer.Rx.Partial && final.Revision == 9 && final.Count == 1 && final.Centers[0] == 71 && peer.Rx.Received == 3,
               "GSP2 reconnect final");
         peer.Rx.Recycle(final);
         Console.WriteLine("PASS GSP2 mixed DC/SH2 exact bytes, cleared reuse, source time, malformed sizes, cumulative edits, stale and reconnect");

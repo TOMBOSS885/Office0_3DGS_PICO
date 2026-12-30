@@ -63,6 +63,12 @@ class Tag(IntEnum):
     CORRECT = 3
 
 
+class Completion(IntEnum):
+    """GSP2 COMPLETE uses the control tag to report an early end."""
+    NORMAL = 0
+    PARTIAL = 1
+
+
 def _integer(value, low, high, name):
     if isinstance(value, (bool, np.bool_)):
         raise ValueError(f"{name} must be an integer")
@@ -251,7 +257,7 @@ class Packet:
     """Immutable, scatter/gather representation. Blocks are shared across clients."""
 
     kind: Kind
-    tag: Tag
+    tag: Tag | Completion
     session: uuid.UUID
     revision: int
     base_revision: int
@@ -269,7 +275,9 @@ class Packet:
         v2 = protocol == "gsp2"
         trace = TRACE.pack(*self.source, sum(b.count for b in self.blocks)) if v2 and self.blocks else b""
         size = len(trace) + len(self.pose) + sum(len(b.encoded) for b in self.blocks) if v2 else self.payload_bytes
-        yield HEADER.pack(b"GSP2" if v2 else b"GSP1", self.kind, self.tag, self.session.bytes,
+        # A v2 COMPLETE can mark a truncated capture. Legacy COMPLETE was always tag 0.
+        tag = self.tag if v2 or self.kind != Kind.COMPLETE else 0
+        yield HEADER.pack(b"GSP2" if v2 else b"GSP1", self.kind, tag, self.session.bytes,
                           self.revision, self.base_revision, len(self.blocks), size) + trace
         if self.pose:
             yield self.pose
@@ -314,6 +322,7 @@ class MapState:
         self._snapshot: Packet | None = None
         self._delta: Packet | None = None
         self._done = False
+        self._completion = Completion.NORMAL
 
     @property
     def session(self):
@@ -406,10 +415,12 @@ class MapState:
             self._changed.notify_all()
             return rev
 
-    def finish(self) -> int:
+    def finish(self, *, partial=False) -> int:
         with self._changed:
             if not self._snapshot:
                 raise ValueError("cannot finish an empty session")
+            if not self._done:
+                self._completion = Completion.PARTIAL if partial else Completion.NORMAL
             self._done = True
             self._changed.notify_all()
             return self.revision
@@ -429,7 +440,7 @@ class MapState:
                 return None
             if last == self.revision:
                 kind = Kind.COMPLETE if self._done else Kind.HEARTBEAT
-                return Packet(kind, Tag.NORMAL, self.session, last, last)
+                return Packet(kind, self._completion if self._done else Tag.NORMAL, self.session, last, last)
             if self._delta and last == self._delta.base_revision:
                 return self._delta
             if known is None or last < self._reset_at:
