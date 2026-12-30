@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import ExitStack, contextmanager
+import ipaddress
 import logging
 import math
 from pathlib import Path
@@ -23,6 +24,16 @@ else:
     from rgbd_stream import RgbdServer
 
 log = logging.getLogger("mapping")
+
+
+def _is_loopback_bind(bind):
+    value = str(bind).strip().lower()
+    if value in ("localhost", "ip6-localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(value.split("%", 1)[0]).is_loopback
+    except ValueError:
+        return False
 
 
 @contextmanager
@@ -225,6 +236,8 @@ def serve(args, stop):
     backend = MAPPERS[name]
     backend.configure(args)
     args.stop_event = stop
+    if not _is_loopback_bind(args.bind):
+        log.warning("plaintext TCP bind=%s. Use a trusted private network or VPN, not the public internet", args.bind)
     with ExitStack() as stack:
         # Start finite playback only after a viewer has connected. A real device
         # can keep mapping across viewer disconnects. Rejoin gets a full snapshot.

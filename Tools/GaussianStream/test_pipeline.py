@@ -35,6 +35,13 @@ else:
 
 
 class PipelineTests(unittest.TestCase):
+    def test_plaintext_bind_policy_identifies_loopback(self):
+        self.assertTrue(map_server._is_loopback_bind("127.0.0.1"))
+        self.assertTrue(map_server._is_loopback_bind("::1"))
+        self.assertTrue(camera_relay._is_loopback_bind("localhost"))
+        self.assertFalse(map_server._is_loopback_bind("10.42.0.20"))
+        self.assertFalse(camera_relay._is_loopback_bind("0.0.0.0"))
+
     def test_service_stop_cancels_a_blocked_lightweight_source(self):
         stop = threading.Event()
         cancelled = threading.Event()

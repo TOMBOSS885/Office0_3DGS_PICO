@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 from contextlib import ExitStack
 from io import BytesIO
+import ipaddress
 import logging
 import math
 import socket
@@ -25,6 +26,16 @@ else:
 # Camera uplink only: calibration once per connection, followed by GSV1 pairs.
 CALIBRATION = struct.Struct("<4sII5d")
 log = logging.getLogger("camera")
+
+
+def _is_loopback_bind(bind):
+    value = str(bind).strip().lower()
+    if value in ("localhost", "ip6-localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(value.split("%", 1)[0]).is_loopback
+    except ValueError:
+        return False
 
 
 def relay_server(calibration, bind, port, fps):
@@ -196,6 +207,8 @@ def main():
     if not 1 <= args.fps <= 60:
         parser.error("--fps must be in [1, 60]")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    if not _is_loopback_bind(args.bind):
+        log.warning("plaintext TCP bind=%s. Use a trusted private network or VPN, not the public internet", args.bind)
     with ExitStack() as stack:
         if args.rgbd_dir:
             camera = ReplicaSource(args.rgbd_dir, Calibration(), dataset_pose=False)
