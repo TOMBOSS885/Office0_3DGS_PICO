@@ -230,6 +230,15 @@ class RgbdServer:
             if thread.is_alive():
                 thread.join()
 
+    def publish_input(self, frame, units_per_metre, revision=0):
+        """Publish the same RgbdInput used by the mapper, including its capture clock."""
+        if frame.jpeg is not None and frame.png is not None:
+            self.publish(frame.frame_id, frame.timestamp_us, frame.jpeg, frame.png,
+                         units_per_metre, revision)
+        else:
+            self.publish_arrays(frame.frame_id, frame.timestamp_us, frame.rgb, frame.depth,
+                                units_per_metre, revision)
+
     def publish(self, frame_id, timestamp_us, rgb_jpeg: bytes, depth_png: bytes,
                 units_per_metre: float, revision=0):
         """Publish original immutable bytes, without re-encoding either image."""
