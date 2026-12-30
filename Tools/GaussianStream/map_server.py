@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import logging
 import math
 from pathlib import Path
@@ -23,6 +23,34 @@ else:
     from rgbd_stream import RgbdServer
 
 log = logging.getLogger("mapping")
+
+
+@contextmanager
+def source_stop_scope(source, stop):
+    """Wake a physical or remote source when the managed service stops."""
+    cancel = getattr(source, "cancel", None)
+    done = threading.Event()
+    watcher = None
+    if callable(cancel):
+        def watch():
+            if stop.wait() and not done.is_set():
+                try:
+                    cancel()
+                except Exception as exc:
+                    log.debug("source cancel failed: %s", exc)
+        watcher = threading.Thread(target=watch, name="source-cancel", daemon=True)
+        watcher.start()
+    try:
+        yield source
+    finally:
+        done.set()
+        if callable(cancel):
+            try:
+                cancel()
+            except Exception as exc:
+                log.debug("source cancel failed: %s", exc)
+        if watcher is not None:
+            watcher.join(timeout=.5)
 
 
 def open_camera(args, stack):
@@ -150,7 +178,12 @@ class MappingPipeline:
         next_log = start + 1
         while not stop.is_set():
             tick = time.perf_counter()
-            frame = source.read()
+            try:
+                frame = source.read()
+            except InterruptedError:
+                if stop.is_set():
+                    return
+                raise
             if stop.is_set():
                 return
             final = self.total > 0 and self.read + 1 == self.total
@@ -220,7 +253,8 @@ def serve(args, stop):
             if source is None:
                 source = open_camera(args, capture)
             log.info("calibration=%s", source.calibration)
-            backend(source, state, video, args).run(source, args.fps, stop)
+            with source_stop_scope(source, stop):
+                backend(source, state, video, args).run(source, args.fps, stop)
         if stop.is_set(): return
         log.info("source released session=%s lastRevision=%d", state.session.hex, state.revision)
         while not stop.wait(.25):

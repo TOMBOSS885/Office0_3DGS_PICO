@@ -35,6 +35,33 @@ else:
 
 
 class PipelineTests(unittest.TestCase):
+    def test_service_stop_cancels_a_blocked_lightweight_source(self):
+        stop = threading.Event()
+        cancelled = threading.Event()
+        started = threading.Event()
+        source = SimpleNamespace(calibration=Calibration(), total=0)
+        source.cancel = cancelled.set
+
+        def read():
+            started.set()
+            if not cancelled.wait(2):
+                raise TimeoutError("source was not cancelled")
+            raise InterruptedError("source cancelled")
+        source.read = read
+        state = MapState(IDENTITY)
+        args = SimpleNamespace(source="realsense", tracking="dataset", fps=8, frames=0,
+                               batch=4, stride=7, voxel_mm=16, max_points=1000)
+        pipeline = MappingPipeline(source, state, None, args)
+        def run():
+            with map_server.source_stop_scope(source, stop):
+                pipeline.run(source, 8, stop)
+        worker = threading.Thread(target=run, daemon=True)
+        worker.start()
+        self.assertTrue(started.wait(1))
+        stop.set()
+        worker.join(1)
+        self.assertFalse(worker.is_alive())
+        self.assertTrue(cancelled.is_set())
     def test_remote_camera_retries_initial_connection(self):
         camera = RemoteCamera("127.0.0.1", 1)
         thread = Mock()
