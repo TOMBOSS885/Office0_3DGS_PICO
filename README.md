@@ -13,9 +13,23 @@
 | [Static Gaussian Source](Assets/Office0/Runtime/StaticGaussianSource.cs) | 选择 PLY 文件、拖入静态模型、调整轴、取景、设置出生点。静态加载上限默认 400 万，资产导入器的 Vertex Limit 另计 |
 | [Live Gaussian Source](Assets/Office0/Runtime/LiveGaussianSource.cs) | 选 **本机建图 · Office0 RGB-D**、**本机建图 · RealSense USB** 或 **连接发送端 · TCP**。接收上限默认 100 万。可独立打开电脑 RGB-D 窗口 |
 
-**直接用 D435i**　打开 Office0Stream，选中 **Gaussian Scene**，勾选 **Live Gaussian Source → 本机建图 · RealSense USB**，打开「电脑显示原始 RGB-D」。相机先朝向有纹理且有深度的物体，点 **电脑演示 · 不启动头显**。默认等待曝光稳定约 0.8 秒再开始。要单独检查硬件，运行 **3DGS → 验证 RealSense 收发与渲染（不保存画面）**。它在隔离场景采集 48 对图像并自动停止。正式使用时输入帧数选 0 可连续建图。相机只能由一个采集程序打开。
+### 选择实时建图算法
 
-**Office0 回放**　选择含 `camera` 和 `depth` 的 Office0 输入目录，保持帧数为 0。展开「在线表面融合」选「均衡」，点击 **电脑演示 · 不启动头显**。要串流到 PICO，连接 PDC 后用顶部 **▶**。输入从逐帧 RGB-D 开始，实时地图不读取 PLY。默认用数据集位姿，勾选「用 RGB-D 估计位姿」即可改用与真机相同的里程计。内置算法融合几何和颜色，未执行多视角梯度训练。精度档位、旧训练模型的差异见 [Office0 画质记录](Docs/Office0Quality.md)。
+在 **Gaussian Scene → Live Gaussian Source** 中先选 **数据源**，再选 **建图算法**。两项可独立切换。退出 Play 后切换算法，新一轮从空地图开始。两种算法共用同一套高斯接收、RGB-D 窗口、自由视角、动态 LOD 和选点逻辑。
+
+| 建图算法 | Office0 | RealSense USB | 使用建议 |
+|---|---|---|---|
+| 轻量级表面融合 · CPU | 数据集位姿或 RGB-D 里程计 | RGB-D 里程计 | 保留为默认和对照，按体素融合，不做梯度训练 |
+| GPS-SLAM · GPU 训练 | 由训练器跟踪 | 由训练器跟踪 | 启动统一版 `slam_trainer`，TSDF 跟踪、局部优化和 SH2 导出 |
+| 连接发送端 · TCP | 由远端决定 | 由远端决定 | 本地只接收，建图机可使用其他算法 |
+
+**第一次使用 GPS-SLAM**　选择含统一版训练器的 GPS-SLAM 仓库根目录，具体依赖见[安装与运行](Docs/GaussianStream.md#启动-gps-slam)。路径保存在本机 `UserSettings/GpsSlamRoot.txt`。先选快速、输入 48 帧、帧率上限 12、优化间隔 12，点 **电脑演示 · 不启动头显**。首轮优化在第 13 帧，画面会先出现 RGB-D 再出现地图。先看日志里是否有 `gps_ready`、`gps_update`、`drawn`。若 GPU 或训练器不可用，会报错并停止，不会切换算法。
+
+**直接用 D435i**　选 **本机建图 · RealSense USB**，打开「电脑显示原始 RGB-D」。相机先固定朝向有远近层次的场景。默认等待曝光稳定约 0.8 秒再开始。输入帧数选 0 可连续建图，启动时需保证相机未被其他程序占用。GPS-SLAM 失跟中断后会保留最后有效版本，若要重建请停止再播放。
+
+**Office0 回放**　选择含 `camera` 和 `depth` 的 Office0 输入目录。输入帧数为 0 时播放整个序列。GPS-SLAM 只用首帧已知方向摆正 Unity 中的房间，不向训练器提供数据集轨迹。两种算法都逐帧读取 RGB-D，不读取预制 PLY。要串流到 PICO，连接 PDC 后用顶部 **▶**。[历史画质记录](Docs/Office0Quality.md)比较的是轻量模式和之前的离线训练模型。
+
+**快速检查**　`3DGS → GPS-SLAM 验证` 可分别运行 Office0 和 RealSense 的 48 帧隔离渲染测试，不启动头显。原来的两个验证菜单继续使用轻量算法。测试会查看显卡实际渲染结果和自由视角变化，检查静态对照能否恢复。真机只保存数字日志。
 
 **多机数据流**　机器狗 USB 相机 → 机载电脑发 RGB-D 和标定（TCP 47651）→ 建图机估计位姿、融合或训练 → 高斯地图（47652）和原始图像对（47653）分别到达渲染电脑。Unity 在独显上根据用户视角绘制，PICO 通过现有 Live Preview 接收双眼画面。转头或选点不需要等待新地图版本。
 

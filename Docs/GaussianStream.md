@@ -15,7 +15,7 @@
 
 ## 部署到建图电脑
 
-解压服务包 **GaussianStream-Server.zip** 或复制仓库内的 `Tools/GaussianStream`。下文在有 `map_server.py` 的目录执行，使用 Python 3.12 虚拟环境。无需 Unity、Studio、GPS-SLAM、CUDA 或预制 PLY。请将示例中的专网 IP 换成实际地址。包内 README.md 给出独立启动命令，以下 C 节针对 Unity 源码目录。校验下载包时，在 Linux 运行 `sha256sum -c GaussianStream-Server.zip.sha256`，Windows 运行 `Get-FileHash .\GaussianStream-Server.zip -Algorithm SHA256` 并与校验文件对照。
+解压服务包 **GaussianStream-Server.zip** 或复制仓库内的 `Tools/GaussianStream`。下文在有 `map_server.py` 的目录执行，使用 Python 3.12 虚拟环境。默认 `--mapper fusion` 只依赖 CPU 建图环境。选择 `--mapper gpsslam` 的建图机另需 GPU 和原生训练器。两种模式都可以脱离 Unity、Studio 和预制 PLY 运行。请将示例中的专网 IP 换成实际地址。包内 README.md 给出独立启动命令，以下 C 节针对 Unity 源码目录。校验下载包时，在 Linux 运行 `sha256sum -c GaussianStream-Server.zip.sha256`，Windows 运行 `Get-FileHash .\GaussianStream-Server.zip -Algorithm SHA256` 并与校验文件对照。
 
 ```bash
 python3.12 -m venv .venv
@@ -83,6 +83,44 @@ $env:PYTHONPATH = "$PWD/UserSettings/CameraRuntime"
 py -3.12 -B -u -X utf8 Tools/GaussianStream/map_server.py --source upstream --camera-host 127.0.0.1 --fps 14 --batch 8 --frames 144
 ```
 
+## 启动 GPS-SLAM
+
+**本机 Unity**　给 Office0 或 RealSense 选择 `GPS-SLAM · GPU 训练`，第一次用「选择 GPS-SLAM」指定仓库根目录，配置仅保存在 `UserSettings/GpsSlamRoot.txt`。未设本机目录时读取环境变量 `GPS_SLAM_ROOT`。本机按钮自动使用回环地址和空闲端口，勿同时手动启动同一相机或 GPU 任务。算法和输入在停止播放后切换。默认仍为轻量级，训练失败不会自动改用 CPU。
+
+**建图机依赖**　使用支持实时二进制输入、`LIVE_POSE`、`LIVE_MAP` 和 `PROGRESS` 的统一版 GPS-SLAM，开发机版本 `dd2a4e8`。仓库下应有 `configs/release/replica/office0.yaml` 和 `build/windows/slam_trainer.exe`。Windows 运行库默认在该仓库的同级目录 `runtime/win` 下，含 `cuda/bin`、`libtorch/lib`、`opencv/build/x64/vc16/bin`。可设置 `GPS_SLAM_RUNTIME` 覆盖运行库根目录，或将 DLL 目录放在 PATH。已有编译环境时，在这个版本的 GPS-SLAM 根目录运行 `py -3.12 -B windows/build.py all 2` 可重建训练器。Linux 端预期可执行文件为 `build/slam_trainer`，也可用 `GPS_SLAM_TRAINER` 指向同协议的可执行文件。Linux 需自行准备匹配的 CUDA、LibTorch、OpenCV 等原生依赖，本轮只实测 Windows。服务包不分发原生训练器和运行库。
+
+在解压目录的 PowerShell 中准备环境。下例使用已激活的 Python 环境。选 USB 时还要在相机所在机器安装 pyrealsense2。已有机载中继时，建图机不必连接 USB。
+
+```powershell
+python -m pip install -r requirements.txt -r requirements-gpsslam.txt
+$env:GPS_SLAM_ROOT = (Resolve-Path '..\GPS-SLAM').Path
+nvidia-smi --query-gpu=index,name,memory.free --format=csv
+```
+
+将上面的相对路径换为实际路径。也可在下列命令加 `--gps-root "仓库路径"`。以下三条命令每次只运行一条，Office0 样例目录为 `input`，相机中继地址按 B 节填写。
+
+```powershell
+python -u map_server.py --mapper gpsslam --source office0 --rgbd-dir "input" --frames 48 --fps 12 --batch 12
+python -u map_server.py --mapper gpsslam --source realsense --sensor-fps 30 --shape 640 480 --fps 12 --batch 12 --frames 48
+python -u map_server.py --mapper gpsslam --source upstream --camera-host 10.42.0.10 --camera-port 47651 --bind 10.42.0.20 --port 47652 --preview-port 47653 --fps 12 --batch 12
+```
+
+默认监听 `127.0.0.1`。跨机时加 `--bind 建图机专网地址`，Unity 选择 TCP，连接该地址的 47652 和 47653。Office0 或有限帧模式等待地图接收端连接再开始。去掉 `--frames 48` 时，Office0 读取全部帧，实机持续采集。GPS-SLAM 不接受 `--tracking dataset` 或 `--tracking odometry`。
+
+| 面板与命令行 | 默认值和语义 |
+|---|---|
+| 优化预设 `--gps-preset` | quick 每轮 14 次，balanced 36 次，detail 50 次。新增高斯预算依次为 10000、16200、21500。更高档位会增加 GPU 占用和延迟 |
+| 优化间隔 `--batch` | 12。第 13、25、37…帧优化，有限序列最后一帧也优化。首帧只初始化，至少需要两帧。连续采集中按停止是取消，不会为尚未优化的尾段伪造末图 |
+| 输入帧率上限 `--fps` | 12。采集单线程预取最多 4 对，训练顺序消费。满时施加背压。实时设备或中继可跳过尚未读取的物理帧。`maxSourceGapMs` 记录交给训练器的相邻源时间戳最大间隔 |
+| GPU 编号 `--gps-device` | 0。按建图机 NVIDIA 编号选择。每个 GPU 在同一用户临时目录下限一个本服务训练进程 |
+| TSDF 块数 `--gps-blocks` | 98304，约 384 MiB 体素池。范围 16384–262144 且为 16 的倍数。体素边长 7 mm，块池容量控制可覆盖范围 |
+| 关键帧颜色 `--gps-rgb` | uint8 或 float32，默认 uint8，存放在 CPU 端。关键帧深度保持 float32 |
+| 接收高斯上限 `--max-points` | 服务默认 100 万，原生 LIVE_MAP 本身最多 300 万。超限直接停止，不抽样、不降低分辨率 |
+
+**保护和回收**　启动前检查提交余量至少 10 GiB、RAM 至少 6 GiB、目标显卡至少空闲 4096 MiB。请为同时运行的 Unity、原生库及训练峰值另留余量。训练进程每 0.2 秒检查提交与 RAM，低于 5 / 3 GiB 时停止，读取完整地图前还预估临时空间。每轮优化检查剩余块和显卡用量，距显存上限不足 1 GiB 时停止。60 秒无输入或优化进展会中止。运行目录临时创建，正常退出后释放。Windows Job 管理本次训练子进程。不会写入旧模型、保存相机图像或自动导出新的 PLY。
+
+**确认算法和结果**　`gps_start` 记录训练器和参数，`gps_ready` 表示原生训练器握手成功。`gps_update` 是优化确认，`trainer` 包含实际导出版本、输入帧号、时间戳和空间分块耗时。`gps_progress` 的 done 和 mapped 为从 1 开始的处理数与最近一次导出对应的帧数，input 为源帧号。`gps_finished status=complete` 表示有限序列完成。相机发生跟踪中断或单步跳变超过 0.30 米、25 度时，已有完整地图会以 `partial` 标记结束。首版之前中断则没有地图可保留。先稳定相机、确保有远近不同的静止物体，再重新开始。此模式没有跨会话重定位。
+
 ## Unity 接收与 PICO
 
 在新的渲染电脑上使用带 Tk 的 Python 3.12，默认启动器是 py.exe。只连接 TCP 并看 RGB-D 窗口时安装 NumPy 和 Pillow 即可。若要在这台电脑上运行里程计，请装 requirements.txt 中的 OpenCV，直连 RealSense 时另装驱动及 pyrealsense2。若使用虚拟环境，将 Unity 的「Python 路径」指向它的 python.exe。
@@ -107,12 +145,15 @@ py -3.12 -c "import numpy,PIL,tkinter; print(tkinter.TkVersion)"
 ## 采集、建图与传输分别做什么
 
 - **采集**　RealSenseSource 从设备读取 RGB8、Z16、彩色内参和深度比例，按 SDK 返回的同域时间检查帧对，跳过缺帧、乱序以及时间差超过半帧的帧对。深度对齐彩色。固定相机到机身后，另测相机与机器狗 base_link 的刚体外参。内置服务没有融合机器人姿态、IMU、雷达或外部定位。要求提供符合针孔模型的已配准图像，残余镜头畸变需要在输入端校正。
-- **建图**　同一个 MappingPipeline 输入 RGB、光轴深度、内参、时间戳和可选位姿。没有外部位姿时由 OpenCV 特征跟踪和 PnP 估计运动。跟踪失败会跳过融合，视频继续。首图需要有效深度和位姿。内置 CPU 算法按交错像素格反投影，估计法线，拒绝跨深度突变的邻域，再按体素融合颜色和几何。重复观测后收窄高斯覆盖范围。颜色使用 SH 的常数项。没有可微训练、全局回环、可靠的跨场景重定位或移动物体剔除。
+- **轻量建图**　MappingPipeline 输入 RGB、光轴深度、内参、时间戳和可选位姿。没有外部位姿时由 OpenCV 特征跟踪和 PnP 估计运动。跟踪失败会跳过融合，视频继续。首图需要有效深度和位姿。内置 CPU 算法按交错像素格反投影，估计法线，拒绝跨深度突变的邻域，再按体素融合颜色和几何。重复观测后收窄高斯覆盖范围。颜色使用 SH 的常数项。没有可微训练、全局回环、可靠的跨场景重定位或移动物体剔除。
+- **原生 GPU 建图**　GpsSlamMapper 向同一训练器传输逐帧图像。Office0 和中继复用编码字节，USB 直连的 RGB8 和 Z16 在本机训练管道中使用无损 PNG。按实际内参、宽高同步设置 READER.depth_scale 与 PIPE.stream_depth_scale。训练器独立跟踪并执行 TSDF 融合和局部高斯优化。Office0 可用首帧方向摆正 Unity 房间，后续 GT 不参与训练。真机在首帧相机坐标系中工作，未接入 IMU 重力方向。完整高斯通过 TrainerBridge 分块发布。
 - **数据上行**　相机中继先用 GSC1 小端 `<4sII5d` 给出宽、高、fx、fy、cx、cy、深度单位数/米，再发送 GSV1 图像对。相机和服务器采用最新完整帧策略，慢时允许跳过中间帧。机载端不计算高斯。
 - **数据下行**　GSP2 发送三维高斯参数，第一版全图，后续替换变化的空间块。GSV1 独立发送 RGB-D。两条下行用相同会话 UUID。视频可在首张地图前显示，错会话会拒绝显示。彩色为原有 JPEG 或相机 RGB 编成的 JPEG 质量 85，深度为 16 位 PNG。伪彩仅用于观看。不会向头显发送整张高斯参数表。
 - **本地渲染**　Unity 在后台接收并检查地图，按块合并并展平，双缓冲分帧上传到独显，排序并按当前视角投影、混合和绘制。选点索引与可见模型一起切换。原始视频由独立进程显示，慢时只保留最新帧。关闭视频不影响地图。动态 LOD、注视区域优先、眼动、手柄和静态对照仍走原渲染与交互组件。
 
 ## 更换建图算法
+
+如果要直接利用服务端三种帧源，在 `map_server.MAPPERS` 注册新类。`options(parser)` 声明独立参数，`configure(args)` 校验参数并声明位姿来源，自行跟踪使用 `args.tracking = "internal"`。构造函数接收 `(source, state, video, args)`，`run(source, fps, stop)` 逐帧消费，依据 `source.calibration` 初始化算法。使用已有 `TrainerBridge` 或 `MapState` 发布，有限流成功结束时调用 `state.finish()`，提前中断且已有可用地图时调用 `state.finish(partial=True)`。相机、监听器由外层统一关闭。Unity 通过 TCP 接收无需改动。若要在本机下拉框也列出新算法，再在 LiveGaussianSource、LocalMapper 和 LiveSourceInspector 增加对应选项。
 
 **算法只需提供相机帧和高斯更新。** 输入回调用 `bridge.on_input(step, frame)`。地图回调按算法的输出类型，选择下表中的一种。两者不必同频。Unity 保持「连接发送端 · TCP」，接口不启动训练器，不打开相机，不依赖工作台。
 
@@ -201,7 +242,7 @@ def on_live_map(bridge, step, count, buffered_stdout):
 |---|---|
 | magic | ASCII `GSP1` 或 `GSP2` |
 | kind | 1 快照、2 增量、3 完成、4 心跳 |
-| tag | 0 普通、1 扩图、2 补扫、3 修正。标签只用于统计 |
+| tag | 地图包为 0 普通、1 扩图、2 补扫、3 修正。GSP2 完成包为 0 正常、1 提前中断。GSP1 完成包仍发 0，旧接收端只能知道已结束 |
 | session | 16 字节非零 UUID。每次新建图重新生成 |
 | revision / baseRevision | 正整数版本，最大 2,147,483,647。快照基准为 0。增量必须以接收方当前版本为基准。GSP1 只能加 1，GSP2 累计增量可跨多版。完成和心跳两字段都等于当前版本。等待首次定位时可以发送 0 / 0 心跳，供视频通道识别会话 |
 | blockCount / payloadBytes | 不含固定头。单版最多 65,536 块。完成、心跳都为零块和零字节 |
@@ -283,6 +324,19 @@ Windows、Unity 6000.3.24f1、DX11、RTX 4060 Laptop GPU。在隔离的编辑器
 - 使用已有训练器真实导出的 100 帧 Office0 末版 `LIVE_MAP` 做单包回环。61,500 个高斯、293 块，与源帧 99 的 RGB-D 同会话。对照同轮模型参数，中心与量化到 float16 的 SH2 系数一致，透明度最大绝对差约 1.2×10⁻⁷，协方差最大绝对差约 2.31×10⁻⁶ 平方米。此项验证导出转换，不是本轮启动 GPU 训练。多版本异步回调另有合成测试。
 - 还未在 Jetson、跨机专网、云端 4090 或 PICO 双目上联测新版，也未做机器狗长距离运动、重定位、地图大范围修正的实地验证。
 
+## 两种算法的 Unity 回归
+
+Windows、Unity 6000.3.24f1、DX11、RTX 4060 Laptop，2026 年 12 月 30 日。本机隔离场景每次 48 对 RGB-D，采集上限 12，间隔 12，GPS-SLAM 使用 quick、98304 块、uint8。真实 USB 相机为 D435i。四次都实际绘制了末版，最后一版和视频的源帧号均为 47。独立移动观察相机后像素改变，中心射线命中，静态输入和点数上限恢复通过。图像对显示数是电脑预览窗口统计。测试记录位于开发机 `Builds/LivePreviewCheck/Logs/GaussianStreams` 下的对应子目录。
+
+| 建图与输入 | 地图接收 / 绘制 | 视频接收 / 显示 | 最低提交余量 MiB | 会话 |
+|---|---|---|---:|---|
+| GPS-SLAM Office0 | 4 / 4 | 48 / 48 | 12490 | 20261230-210543-960-331a87 |
+| GPS-SLAM D435i | 4 / 4 | 48 / 48 | 11021 | 20261230-205656-182-48b323 |
+| 轻量 Office0 | 5 / 5 | 45 / 44 | 13777 | 20261230-210301-195-4df9a6 |
+| 轻量 D435i | 5 / 5 | 48 / 48 | 13512 | 20261230-210328-303-212df7 |
+
+GPS-SLAM 第 13 帧才生成第一版。轻量模式首帧就发布一次。预览可合并视频帧，数量与地图版数无一一对应关系。另一次 USB 短测在第 19 帧检测到 25.18 度突跳，保留了第 13 帧的地图。相机稳定后通过上表短测。真机画面未落盘。这些结果未涵盖长距离移动、全 2000 帧、跨机、PICO 串流或清晰度评估。
+
 ## 工程内回归
 
 在 Unity 工程根目录执行。服务压缩包不含测试、数据集和 Unity 工程。重新打包请在仓库根执行 `py -3.12 -B Tools/GaussianStream/package_server.py`。生成的压缩包和 SHA-256 文件都在 Builds 目录。解压后的 VERSION.txt 首行是打包时的提交号。显示 `+ local edits` 时说明打包的脚本或文档与该提交有差异。
@@ -308,11 +362,13 @@ Unity 的 **3DGS → 验证本机收发与渲染（不启动头显）** 会用�
 
 **外部 TCP 验证**　从独立服务端发一段带可用位姿和有效深度的有限 GSP2 序列，例如上面的中继命令加 `--frames 48`。指定建图机的位置时用进程环境变量 `ROOMXR_CHECK_HOST`、`ROOMXR_CHECK_PORT`、`ROOMXR_CHECK_VIDEO_PORT`，默认本机 47652 和 47653。对已关闭且可单独测试的工程副本，用 Unity 编辑器 `-batchmode -force-d3d11 -executeMethod RoomXR.StreamRenderCheck.RunTcp`，不要加 `-quit` 或 `-nographics`。Unity 需实际从显卡回读像素。需要工程副本含 `Tools/GaussianStream/rgbd_preview.py` 与 `rgbd_stream.py` 和可用的 Python 3.12、NumPy、Pillow、Tk。测试要求至少绘制两版，末图源帧和最后预览帧一致。若跟踪丢失、地图末版没有变化或试播晚于服务端完成，可能不满足这一验收条件。正式连接仍可以浏览最后一个有效地图。
 
+**GPS-SLAM 短测**　安装 GPU 依赖后运行 `./Tools/Test-OfficeLoopback.ps1 -GpsSlam`，它启动 38 帧训练并用 C# 核对接收和双缓冲内容，不开 Unity。Unity 的 **3DGS → GPS-SLAM 验证** 中分别选择 Office0 或 RealSense，运行 48 帧的独立场景 GPU 验证。两项逐个运行，避免与其他训练任务争抢资源。隔离测试在提交余量降至 10 GiB 以下时自动中断，测试时建议在打开 Unity 前预留约 16 GiB 以上。
+
 **训练器快照回归**　若有旧训练器保留的原始 LIVE_MAP 载荷，可设置 `TRAINER_PACKET` 指向原始载荷文件，`TRAINER_INPUT` 指向同轮输入目录，`TRAINER_COUNT` 和 `TRAINER_STEP` 使用对应的点数和从 1 开始的帧号，然后运行上面的 unittest。缺少文件时该项会跳过。测试用载荷、模型和相机图像均不随服务包发放。
 
 **日志诊断**　在 Unity 根目录的 PowerShell 查最近一次会话。独立服务端将日志输出到控制台，可自行重定向。相机显示数、地图接收数和绘制数是不同指标。
 
 ```powershell
 $run = Get-ChildItem Logs/GaussianStreams -Directory -Filter '20*' | Sort-Object Name -Descending | Select-Object -First 1
-Get-ChildItem $run.FullName -Filter '*.log' | Select-String 'warmupPairs|tracking lost|finished frames|GSP complete|end=|CLOSED|error='
+Get-ChildItem $run.FullName -Filter '*.log' | Select-String 'warmupPairs|tracking lost|finished frames|gps_|trainer session=|GSP complete|end=|CLOSED|error='
 ```

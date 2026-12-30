@@ -1,6 +1,6 @@
 # RGB-D 建图服务快速启动
 
-解压后在本目录操作。版本见 `VERSION.txt`，包内说明见 GaussianStream.md，源码仓库说明见 Docs/GaussianStream.md。建图服务不需要 Unity、Studio、GPS-SLAM、CUDA 或 PLY。使用可信内网或 VPN，协议没有内置身份验证和加密。示例 IP 均需换成本机实际专网地址。
+解压后在本目录操作。版本见 `VERSION.txt`，包内说明见 GaussianStream.md，源码仓库说明见 Docs/GaussianStream.md。默认轻量级模式无需 Unity、Studio、GPU 或 PLY。选择 `--mapper gpsslam` 才需要另装原生训练器和 GPU 运行库。使用可信内网或 VPN，协议没有内置身份验证和加密。示例 IP 均需换成本机实际专网地址。
 
 ## 已有建图算法
 
@@ -25,6 +25,10 @@ python -m pip install -r requirements.txt
 python map_server.py --help
 ```
 
+## 选择算法
+
+`--mapper fusion` 为默认轻量级算法。三个数据源均可改用 `--mapper gpsslam --gps-root "GPS-SLAM仓库路径" --gps-preset quick`。建图机需另装 `python -m pip install -r requirements-gpsslam.txt`，并准备支持 LIVE_READY、LIVE_MAP、PROGRESS 的统一训练器。Windows 示例见 GaussianStream.md 的“启动 GPS-SLAM”。包里只有接口和服务源码，不含训练器、GPU 库、Unity、相机数据或模型。
+
 ## 只选一种输入方式
 
 1. **Office0**　准备含 camera 和 depth 的 input 目录。运行 `python -u map_server.py --source office0 --rgbd-dir "input" --bind 127.0.0.1 --frames 24 --fps 8 --batch 4`。去掉 `--frames 24` 回放全序列。默认读数据集位姿，加 `--tracking odometry` 可用相机里程计。异机连接时把 127.0.0.1 换成建图机专网地址。
@@ -37,4 +41,4 @@ python map_server.py --help
 
 选中 Gaussian Scene，勾选 Live Gaussian Source，选择「连接发送端 · TCP」。地址填建图电脑 IP，本机回环填 127.0.0.1。地图 47652，视频 47653，勾选「电脑显示原始 RGB-D」。先点电脑演示，再按需连接 PICO 并点击顶部播放。有限序列等待地图客户端连接，完成后保留末图，服务用 Ctrl+C 退出。
 
-默认 GSP2。旧接收器在服务端加 `--protocol gsp1`。看到 READY 只说明端口就绪，检查 VIDEO_READY、fusion、map rev 和 Unity 绘制版本。训练器需要直接发布地图时，用 `trainer_bridge.TrainerBridge` 在输入和导出回调之间匹配帧号。若已有空间块，直接使用 `MapState` 和 `RgbdServer`。其他程序请勿按 GPS-SLAM 的平方厘米格式解释米制协方差。
+默认 GSP2。旧接收器在服务端加 `--protocol gsp1`。READY 只说明端口就绪。检查 VIDEO_READY、轻量级的 fusion 和 map rev，或 GPU 的 gps_ready、gps_update、trainer，再核对 Unity 绘制版本。训练器需要直接发布地图时，用 `trainer_bridge.TrainerBridge` 在输入和导出回调之间匹配帧号。若已有空间块，直接使用 `MapState` 和 `RgbdServer`。其他程序请勿按 GPS-SLAM 的平方厘米格式解释米制协方差。
