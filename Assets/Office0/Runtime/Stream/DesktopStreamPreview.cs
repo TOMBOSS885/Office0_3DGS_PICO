@@ -26,7 +26,10 @@ namespace RoomXR
             var viewer = Object.FindFirstObjectByType<GaussianViewer>();
             if (EditorApplication.isPlayingOrWillChangePlaymode || EditorApplication.isCompiling || !viewer ||
                 (!LiveGaussianSource.Selected(viewer) && !(StaticGaussianSource.Selected(viewer) && viewer.cloud))) return;
-            if (!PreviewMemory.Read(out var commit, out var ram) || commit < (10UL << 30) || ram < (6UL << 30))
+            if (LiveGaussianSource.Selected(viewer) && viewer.GetComponent<LiveGaussianSource>().UsesLocalTrainer &&
+                !PreviewMemory.CanStartMapping(out _, out _))
+                PreviewMemory.RetireIdleWorkers();
+            if (!PreviewMemory.CanStartMapping(out _, out _))
             {
                 Debug.LogWarning("桌面验证需要 10 GiB 可用提交额度和 6 GiB 可用内存。");
                 return;

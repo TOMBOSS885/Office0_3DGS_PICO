@@ -53,7 +53,10 @@ internal static class OfficeLoopback
         void Send(string msg) { lock (tx) tx.WriteLine(msg); }
         void Receive(string msg) { lock (rx) rx.WriteLine(msg); }
         var watch = Stopwatch.StartNew();
-        using var sender = new LocalMapServer(root, args[0], args[1], Send, 400000, 20, 4, 9, 20, 0, 60);
+        bool train = args.Length == 3;
+        var backend = train ? LocalMapper.GpsSlam(args[2], "quick", 0, 98304, false) : LocalMapper.Fusion(9, 20, false);
+        using var sender = new LocalMapServer(root, args[0], args[1], Send, 400000, train ? 12 : 20,
+            train ? 12 : 4, backend, 0, train ? 38 : 60);
         while (sender.Port == 0) { sender.Check(); Thread.Sleep(10); }
         using var client = new GaussianReceiver("127.0.0.1", sender.Port, 400000, n => n <= 64000000, Receive);
         var buffers = new[] { new BufferImage(), new BufferImage() };
@@ -73,7 +76,8 @@ internal static class OfficeLoopback
             }
             run ??= frame.Session;
             if (frame.Session != run || frame.Revision <= v) throw new Exception("revision or session regressed");
-            ulong expected = frame.Revision == 1 ? 0 : (ulong)(4 * (frame.Revision-1) - 1);
+            ulong expected = train ? (ulong)Math.Min(37, 12 * frame.Revision) :
+                frame.Revision == 1 ? 0 : (ulong)(4 * (frame.Revision-1) - 1);
             if (frame.SourceFrame != expected || frame.SourceUs == ulong.MaxValue)
                 throw new Exception("mapping source does not match the RGB-D sequence");
             v = frame.Revision;
@@ -82,15 +86,16 @@ internal static class OfficeLoopback
             copied += buffers[applied++ % 2].Apply(frame);
             Receive($"apply={v} tag={frame.Tag} count={count} input={frame.SourceFrame} timestampUs={frame.SourceUs}");
             client.Recycle(frame);
-            if (!paused && v >= 4)
+            if (!train && !paused && v >= 4)
             {
                 paused = true;
                 Thread.Sleep(950);
             }
         }
-        if (!paused || !client.Complete || v != 16 || v != client.Revision || count < 1000 ||
-            client.Coalesced == 0 || copied > total) throw new Exception($"final state invalid v={v} count={count} merged={client.Coalesced}");
-        Console.WriteLine($"PASS Office0 TCP revision={v} count={count} bytes={client.Bytes} received={client.Received} applied={applied} merged={client.Coalesced} copies={copied}/{total} verified all active bytes after every swap. Logs: {dir}");
+        if (!client.Complete || client.Partial || v != client.Revision || count < 1000 || copied > total ||
+            (train ? v != 4 || applied < 2 : !paused || v != 16 || client.Coalesced == 0))
+            throw new Exception($"final state invalid v={v} count={count} merged={client.Coalesced}");
+        Console.WriteLine($"PASS Office0 {backend.Name} TCP revision={v} count={count} bytes={client.Bytes} received={client.Received} applied={applied} merged={client.Coalesced} copies={copied}/{total} verified all active bytes after every swap. Logs: {dir}");
     }
 }
 #endif

@@ -83,10 +83,7 @@ internal static class PreviewMonitor
                 SessionState.SetString(Last,file);
                 Attach();
                 var map = stream ? v.GetComponent<LiveGaussianSource>() : null;
-                string source = !stream ? (UsbGazeCheck.Requested?"眼动诊断":"静态 PLY") :
-                    map.source==LiveGaussianSource.Source.TcpServer?"实时地图 · 外部 TCP":
-                    map.source==LiveGaussianSource.Source.RealSense?"RealSense · RGB-D 里程计":
-                    map.estimatePose?"Office0 · RGB-D 里程计":"Office0 · 数据集位姿";
+                string source = !stream ? (UsbGazeCheck.Requested?"眼动诊断":"静态 PLY") : map.ModeName;
                 Write("INFO","[模式] "+source+"   /   "+(pico?"PICO 串流":"电脑预览"));
                 Write("INFO","[启动] Unity "+Application.unityVersion+"   "+SystemInfo.graphicsDeviceType+"   "+SystemInfo.graphicsDeviceName);
                 if(pico)Write("INFO","[请求] "+(UsbGazeCheck.Requested?"标靶诊断":UsbGazeSource.Enabled?"USB 眼动 + 手柄":"原版输入 + 手柄")+"   等待 PICO Live Preview");

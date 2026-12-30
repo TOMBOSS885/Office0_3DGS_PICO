@@ -14,7 +14,14 @@ namespace RoomXR
     public sealed class LiveGaussianSource : MonoBehaviour
     {
         public enum Source { Office0, TcpServer, RealSense }
+        public enum Mapper { Fusion = 0, GpsSlam = 1 }
+        public enum GpsPreset { Quick, Balanced, Detail }
         public Source source;
+        public Mapper mapper;
+        public GpsPreset gpsPreset;
+        [Min(0)] public int gpsDevice;
+        public int gpsBlocks = 98304;
+        public bool gpsFloatRgb;
         public string host = "127.0.0.1";
         [Range(1, 65535)] public int port = 47652;
         [Min(1)] public int maxPoints = 1000000;
@@ -31,6 +38,26 @@ namespace RoomXR
         public string cameraSerial = "";
 
 #if UNITY_EDITOR_WIN
+        internal bool UsesLocalTrainer => source != Source.TcpServer && mapper == Mapper.GpsSlam;
+        public string ModeName => source == Source.TcpServer ? "实时地图 · 外部 TCP" :
+            (source == Source.RealSense ? "RealSense" : "Office0") + " · " +
+            (mapper == Mapper.GpsSlam ? $"GPS-SLAM GPU / {gpsPreset}" :
+            (source == Source.RealSense || estimatePose ? "轻量融合 / RGB-D 里程计" : "轻量融合 / 数据集位姿"));
+
+        internal LocalMapper LocalBackend()
+        {
+            switch (mapper)
+            {
+                case Mapper.Fusion:
+                    return LocalMapper.Fusion(sampleStride, voxelMm, source == Source.RealSense || estimatePose);
+                case Mapper.GpsSlam:
+                    if (!PreviewMemory.CanStartMapping(out var commit, out var ram))
+                        throw new InvalidOperationException($"GPS-SLAM 需要可用提交 10 GiB、RAM 6 GiB。当前 {commit>>20} / {ram>>20} MiB。");
+                    return LocalMapper.GpsSlam(GpsRoot, gpsPreset.ToString().ToLowerInvariant(), gpsDevice, gpsBlocks, gpsFloatRgb);
+                default: throw new InvalidOperationException("未知建图算法，请重新选择。");
+            }
+        }
+
         static string PythonKey => "RoomXR.Stream.Python." + Application.dataPath;
         public static string Python
         {
@@ -38,27 +65,39 @@ namespace RoomXR
             set => EditorPrefs.SetString(PythonKey, value);
         }
 
-        static string RgbdConfig => Path.Combine(Path.GetDirectoryName(Application.dataPath), "UserSettings", "Office0Rgbd.txt");
-        static string cachedDirectory;
-        public static string RgbdDirectory
+        // Local paths belong to this checkout, never to a scene or prefab.
+        sealed class LocalDirectory
         {
-            get
+            readonly string file, variable;
+            string cached;
+            public LocalDirectory(string filename, string environment)
             {
-                if (cachedDirectory != null) return cachedDirectory;
-                try
-                {
-                    if (File.Exists(RgbdConfig)) return cachedDirectory = File.ReadAllText(RgbdConfig).Trim();
-                }
-                catch (Exception e) { Debug.LogWarning("无法读取视频目录配置。" + e.Message); }
-                return cachedDirectory = Environment.GetEnvironmentVariable("ROOMXR_OFFICE_RGBD") ?? "";
+                file = Path.Combine(Path.GetDirectoryName(Application.dataPath), "UserSettings", filename);
+                variable = environment;
             }
-            set
+            public string Value
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(RgbdConfig));
-                File.WriteAllText(RgbdConfig, value.Trim());
-                cachedDirectory = value.Trim();
+                get
+                {
+                    if (cached != null) return cached;
+                    try { if (File.Exists(file)) return cached = File.ReadAllText(file).Trim(); }
+                    catch (Exception e) { Debug.LogWarning("无法读取路径配置。" + e.Message); }
+                    return cached = Environment.GetEnvironmentVariable(variable) ?? "";
+                }
+                set
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(file));
+                    File.WriteAllText(file, value.Trim());
+                    cached = value.Trim();
+                }
             }
         }
+
+        static LocalDirectory dataset, trainer;
+        static LocalDirectory Dataset => dataset ??= new LocalDirectory("Office0Rgbd.txt", "ROOMXR_OFFICE_RGBD");
+        static LocalDirectory Trainer => trainer ??= new LocalDirectory("GpsSlamRoot.txt", "GPS_SLAM_ROOT");
+        public static string RgbdDirectory { get => Dataset.Value; set => Dataset.Value = value; }
+        public static string GpsRoot { get => Trainer.Value; set => Trainer.Value = value; }
 
         public static bool Selected(GaussianViewer viewer) =>
             viewer && !viewer.mobilePass && viewer.TryGetComponent<LiveGaussianSource>(out var source) && source.isActiveAndEnabled;
@@ -73,6 +112,7 @@ namespace RoomXR
         public string InputProgress => session?.Progress;
         public bool Finished => session?.Finished ?? false;
         public bool Failed => session?.Error != null;
+        public bool Partial => session?.Partial != null;
         public string StreamSummary => session?.Summary ?? "等待输入";
         public void ReopenPreview() => session?.ReopenPreview();
         public void TogglePause() => session?.TogglePause();

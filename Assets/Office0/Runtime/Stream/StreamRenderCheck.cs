@@ -15,6 +15,8 @@ namespace RoomXR
     {
         const string Menu = "3DGS/验证本机收发与渲染（不启动头显）";
         const string UsbMenu = "3DGS/验证 RealSense 收发与渲染（不保存画面）";
+        const string GpsOfficeMenu = "3DGS/GPS-SLAM 验证/Office0（48 帧）";
+        const string GpsUsbMenu = "3DGS/GPS-SLAM 验证/RealSense（48 帧，不保存画面）";
         static Scene scene;
         static GaussianViewer viewer;
         static GaussianStreamSession session;
@@ -23,14 +25,18 @@ namespace RoomXR
         static RenderTexture target;
         static double deadline, next, videoDeadline;
         static int draws, initialCount;
+        static int? previousWorkers;
         static bool started;
         static LiveGaussianSource.Source input;
+        static LiveGaussianSource.Mapper mapper;
         static bool IsOffice => input == LiveGaussianSource.Source.Office0;
         const int Frames = 48;
         static ulong minCommit, minRam;
 
         [MenuItem(Menu, true)]
         [MenuItem(UsbMenu, true)]
+        [MenuItem(GpsOfficeMenu, true)]
+        [MenuItem(GpsUsbMenu, true)]
         static bool Ready() => !started && !EditorApplication.isPlayingOrWillChangePlaymode && !EditorApplication.isCompiling;
 
         [MenuItem(Menu)]
@@ -38,6 +44,12 @@ namespace RoomXR
 
         [MenuItem(UsbMenu)]
         public static void RunRealSense() => StartCheck(LiveGaussianSource.Source.RealSense);
+
+        [MenuItem(GpsOfficeMenu)]
+        public static void RunGpsOffice() => StartCheck(LiveGaussianSource.Source.Office0, LiveGaussianSource.Mapper.GpsSlam);
+
+        [MenuItem(GpsUsbMenu)]
+        public static void RunGpsUsb() => StartCheck(LiveGaussianSource.Source.RealSense, LiveGaussianSource.Mapper.GpsSlam);
 
         // For finite external GSP2 streams. Like the USB check, never save images.
         public static void RunTcp() => StartCheck(LiveGaussianSource.Source.TcpServer);
@@ -50,10 +62,9 @@ namespace RoomXR
             throw new ArgumentException("Invalid TCP port in " + key);
         }
 
-        static void StartCheck(LiveGaussianSource.Source requested)
+        static void StartCheck(LiveGaussianSource.Source requested, LiveGaussianSource.Mapper algorithm = LiveGaussianSource.Mapper.Fusion)
         {
-            if (!Ready() || !PreviewMemory.Read(out minCommit, out minRam) ||
-                minCommit < (10UL << 30) || minRam < (6UL << 30))
+            if (!Ready() || !PreviewMemory.CanStartMapping(out minCommit, out minRam))
             {
                 Debug.LogWarning("STREAM_CHECK preflight=blocked");
                 if (Application.isBatchMode) EditorApplication.Exit(2);
@@ -61,10 +72,19 @@ namespace RoomXR
             }
             started = true;
             input = requested;
+            mapper = algorithm;
             initialCount = draws = 0;
             next = videoDeadline = 0;
             try
             {
+                // Batch startup can launch four idle asset workers just as CUDA
+                // allocates its first training window. Imports have finished.
+                if (Application.isBatchMode && mapper == LiveGaussianSource.Mapper.GpsSlam)
+                {
+                    previousWorkers = AssetDatabase.DesiredWorkerCount;
+                    AssetDatabase.DesiredWorkerCount = 0;
+                    if (AssetDatabase.DesiredWorkerCount == 0) AssetDatabase.ForceToDesiredWorkerCount();
+                }
                 scene = EditorSceneManager.OpenPreviewScene("Assets/Scenes/Office0Stream.unity");
                 foreach (var root in scene.GetRootGameObjects())
                 {
@@ -79,6 +99,7 @@ namespace RoomXR
                     throw new Exception("Live source unavailable");
                 // Configure only the isolated preview scene, never the active one.
                 live.source = input;
+                live.mapper = mapper;
                 if (input == LiveGaussianSource.Source.TcpServer)
                 {
                     live.host = Environment.GetEnvironmentVariable("ROOMXR_CHECK_HOST") ?? "127.0.0.1";
@@ -131,6 +152,7 @@ namespace RoomXR
                 minRam = Math.Min(minRam, ram);
                 session.Tick();
                 if (session.Error != null) throw new Exception(session.Error);
+                if (session.Partial != null) throw new InvalidDataException(session.Partial);
                 if (viewer.LiveFrame > 0 && viewer.LiveFrame != session.DrawnVersion)
                 {
                     cam.Render();
@@ -214,7 +236,8 @@ namespace RoomXR
             file.maxPoints = source.Count;
             if (!StaticGaussianSource.CheckPlayLimit(viewer, out _)) throw new Exception("Exact-limit static model rejected");
             file.maxPoints = previous;
-            string result = $"STREAM_CHECK PASS input={input} staticLimit=true centerHit={hit} draws={draws} revision={revision} sourceFrame={session.AppliedSourceFrame} videoFrame={videoFrame} count={count} visible={visible} lit={lit} changedPixels={different} minCommitMiB={minCommit>>20} minRamMiB={minRam>>20}";
+            string backend = input == LiveGaussianSource.Source.TcpServer ? "remote" : mapper.ToString();
+            string result = $"STREAM_CHECK PASS input={input} mapper={backend} staticLimit=true centerHit={hit} draws={draws} revision={revision} sourceFrame={session.AppliedSourceFrame} videoFrame={videoFrame} count={count} visible={visible} lit={lit} changedPixels={different} minCommitMiB={minCommit>>20} minRamMiB={minRam>>20}";
             File.WriteAllText(Path.Combine(session.Folder, "check.txt"), result);
             Debug.Log(result);
             Stop();
@@ -223,6 +246,11 @@ namespace RoomXR
 
         static void Stop()
         {
+            if (previousWorkers.HasValue)
+            {
+                AssetDatabase.DesiredWorkerCount = previousWorkers.Value;
+                previousWorkers = null;
+            }
             EditorApplication.update -= Tick;
             EditorApplication.quitting -= Stop;
             AssemblyReloadEvents.beforeAssemblyReload -= Stop;

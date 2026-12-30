@@ -16,11 +16,58 @@ internal sealed class LiveSourceInspector : Editor
     }
 
     static readonly string[] Modes = { "本机建图 · Office0 RGB-D", "连接发送端 · TCP", "本机建图 · RealSense USB" };
+    static readonly string[] Algorithms = { "轻量级表面融合 · CPU", "GPS-SLAM · GPU 训练" };
+    static readonly string[] Presets = { "快速 · 14 次迭代", "均衡 · 36 次迭代", "精细 · 50 次迭代" };
+    static readonly string[] Keyframes = { "RGB8 · 节省内存", "Float32" };
+
+    static void DrawGps(SerializedObject settings)
+    {
+        var preset = settings.FindProperty("gpsPreset");
+        preset.enumValueIndex = EditorGUILayout.Popup("优化预设", preset.enumValueIndex, Presets);
+        string root = LiveGaussianSource.GpsRoot;
+        using (new EditorGUILayout.HorizontalScope())
+        {
+            EditorGUILayout.SelectableLabel(root, EditorStyles.textField, GUILayout.Height(19));
+            if (GUILayout.Button("选择 GPS-SLAM", GUILayout.Width(124)))
+            {
+                string path = EditorUtility.OpenFolderPanel("选择 GPS-SLAM 仓库根目录", root, "");
+                if (!string.IsNullOrEmpty(path)) LiveGaussianSource.GpsRoot = path;
+            }
+        }
+        string exe = System.Environment.GetEnvironmentVariable("GPS_SLAM_TRAINER") ??
+                     Path.Combine(root, "build", "windows", "slam_trainer.exe");
+        if (string.IsNullOrEmpty(root) || !File.Exists(exe) ||
+            !File.Exists(Path.Combine(root, "configs", "release", "replica", "office0.yaml")))
+            EditorGUILayout.HelpBox("请选择包含统一版 slam_trainer.exe 和配置模板的 GPS-SLAM 仓库。不会切换到轻量算法。", MessageType.Warning);
+
+        var blocks = settings.FindProperty("gpsBlocks");
+        blocks.isExpanded = EditorGUILayout.Foldout(blocks.isExpanded,
+            $"GPU 与内存 · {blocks.intValue:N0} 个 TSDF 块", true);
+        if (blocks.isExpanded)
+        {
+            EditorGUILayout.PropertyField(settings.FindProperty("gpsDevice"), new GUIContent("NVIDIA GPU 编号"));
+            int n = EditorGUILayout.DelayedIntField("TSDF 块数", blocks.intValue);
+            blocks.intValue = Mathf.Clamp(n, 16384, 262144) / 16 * 16;
+            var rgb = settings.FindProperty("gpsFloatRgb");
+            rgb.boolValue = EditorGUILayout.Popup("关键帧颜色", rgb.boolValue ? 1 : 0, Keyframes) == 1;
+            EditorGUILayout.LabelField($"仅体素池约 {blocks.intValue/256f:N1} MiB，关键帧存入内存。块数过小会限制扩图。", EditorStyles.wordWrappedMiniLabel);
+        }
+        int interval = settings.FindProperty("publishEvery").intValue;
+        EditorGUILayout.HelpBox($"由 GPS-SLAM 估计位姿，首轮优化在第 {interval+1} 帧，有限序列末帧也会优化。失跟时保留上次有效地图。", MessageType.Info);
+        if (settings.FindProperty("frameLimit").intValue == 1)
+            EditorGUILayout.HelpBox("GPS-SLAM 至少需要两帧。建议先用 48 帧短测。", MessageType.Warning);
+        if (settings.FindProperty("maxPoints").intValue > 3000000)
+            EditorGUILayout.HelpBox("当前 GPS-SLAM 训练器最多导出 300 万个高斯。", MessageType.Warning);
+        if (!PreviewMemory.CanStartMapping(out var commit, out var ram))
+            EditorGUILayout.HelpBox($"可用提交 {commit>>20} MiB，RAM {ram>>20} MiB。启动需 10 / 6 GiB 和 4 GiB 空闲显存。", MessageType.Warning);
+    }
+
     static void DrawSource(LiveGaussianSource input)
     {
         if (Application.isPlaying)
         {
-            EditorGUILayout.HelpBox(input.Status, MessageType.Info);
+            EditorGUILayout.LabelField(input.ModeName, EditorStyles.boldLabel);
+            EditorGUILayout.HelpBox(input.Status, input.Partial || input.Failed ? MessageType.Warning : MessageType.Info);
             if (!string.IsNullOrEmpty(input.InputProgress))
                 EditorGUILayout.LabelField(input.InputProgress, EditorStyles.boldLabel);
             var viewer = input.GetComponent<GaussianViewer>();
@@ -45,6 +92,11 @@ internal sealed class LiveSourceInspector : Editor
         using var settings = new SerializedObject(input);
         var mode = settings.FindProperty("source");
         mode.enumValueIndex = EditorGUILayout.Popup("数据源", mode.enumValueIndex, Modes);
+        bool local = mode.enumValueIndex != (int)LiveGaussianSource.Source.TcpServer;
+        var algorithm = settings.FindProperty("mapper");
+        if (local)
+            algorithm.enumValueIndex = EditorGUILayout.Popup("建图算法", algorithm.enumValueIndex, Algorithms);
+        bool gps = algorithm.enumValueIndex == (int)LiveGaussianSource.Mapper.GpsSlam;
         void Field(string name, string label) =>
             EditorGUILayout.PropertyField(settings.FindProperty(name), new GUIContent(label));
         var maxPoints = settings.FindProperty("maxPoints");
@@ -67,15 +119,20 @@ internal sealed class LiveSourceInspector : Editor
             if (string.IsNullOrEmpty(dir) || !Directory.Exists(Path.Combine(dir,"camera")) ||
                 !Directory.Exists(Path.Combine(dir,"depth")))
                 EditorGUILayout.HelpBox("缺少 RGB-D 输入目录，无法建图。", MessageType.Warning);
-            Field("estimatePose", "用 RGB-D 估计位姿");
+            if (!gps) Field("estimatePose", "用 RGB-D 估计位姿");
         }
-        if (mode.enumValueIndex != (int)LiveGaussianSource.Source.TcpServer)
+        if (local)
         {
             bool usb = mode.enumValueIndex == (int)LiveGaussianSource.Source.RealSense;
             if (usb) Field("cameraSerial", "设备序列号（可选）");
             Field("captureFps", "输入帧率上限");
-            Field("publishEvery", "每隔多少帧发布");
-            Field("frameLimit", "输入帧数（0 为全部）");
+            Field("publishEvery", gps ? "优化间隔（帧）" : "每隔多少帧发布");
+            Field("frameLimit", usb ? "输入帧数（0 为连续）" : "输入帧数（0 为全部）");
+            if (gps) DrawGps(settings);
+            else DrawFusion(usb);
+        }
+        void DrawFusion(bool usb)
+        {
             var stride = settings.FindProperty("sampleStride");
             var voxel = settings.FindProperty("voxelMm");
             stride.isExpanded = EditorGUILayout.Foldout(stride.isExpanded,
@@ -96,8 +153,9 @@ internal sealed class LiveSourceInspector : Editor
                 "相机运动由 RGB-D 里程计估计。跟踪失败时跳过融合，预览仍继续。无全局回环校正。" :
                 "从空地图开始，逐帧融合 RGB、深度和数据集位姿。勾选上方估计位姿可改用相机里程计。",MessageType.Info);
         }
-        else
+        if (!local)
         {
+            EditorGUILayout.HelpBox("建图算法由发送端选择。这里接收高斯地图与 RGB-D，不启动本机建图。", MessageType.Info);
             Field("host", "发送端主机");
             var port = settings.FindProperty("port");
             port.intValue = Mathf.Clamp(EditorGUILayout.DelayedIntField("TCP 端口", port.intValue), 1, 65535);
@@ -116,7 +174,7 @@ internal sealed class LiveSourceInspector : Editor
                 EditorGUILayout.LabelField("设备需另发 GSV1 图像对。视频断开不影响地图。", EditorStyles.wordWrappedMiniLabel);
             }
         }
-        if (mode.enumValueIndex != (int)LiveGaussianSource.Source.TcpServer || settings.FindProperty("showRgbd").boolValue)
+        if (local || settings.FindProperty("showRgbd").boolValue)
         {
             string current = LiveGaussianSource.Python;
             string python = EditorGUILayout.DelayedTextField("Python 路径（可选）", current);

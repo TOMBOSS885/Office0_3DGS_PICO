@@ -41,6 +41,25 @@ namespace RoomXR
             return PreviewPolicy.Enough(commit,ram,extra);
         }
 
+        public static bool CanStartMapping(out ulong commit, out ulong ram) =>
+            Read(out commit, out ram) && commit >= 10 * GiB && ram >= 6 * GiB;
+
+        internal static void RetireIdleWorkers()
+        {
+            if (EditorApplication.isUpdating || EditorApplication.isCompiling ||
+                EditorApplication.isPlaying || !Read(out var before, out _)) return;
+            int desired = AssetDatabase.DesiredWorkerCount;
+            try
+            {
+                AssetDatabase.DesiredWorkerCount = 0;
+                if (AssetDatabase.DesiredWorkerCount == 0) AssetDatabase.ForceToDesiredWorkerCount();
+            }
+            catch (Exception e) { Debug.LogWarning("未能回收空闲导入进程，继续检查内存。" + e.Message); }
+            finally { AssetDatabase.DesiredWorkerCount = desired; }
+            if (Read(out var after, out _))
+                Debug.Log($"LIVE_MEMORY before={before>>20} after={after>>20} workersRestored={AssetDatabase.DesiredWorkerCount==desired}");
+        }
+
         public static bool Check(string phase,long extraBytes=0){
             if(!Read(out ulong commit,out ulong ram)){
                 Debug.LogError("无法读取 Windows 内存状态，已暂停大模型加载。");
@@ -85,22 +104,21 @@ namespace RoomXR
             // Before a large preview, let Unity retire idle import workers
             // if headroom is close to the existing Play gate. Never kill a
             // process, run this inside XR frames or change saved settings.
-            if((live || viewer.cloud.Count>=500000) && !EditorApplication.isUpdating && !EditorApplication.isCompiling &&
-                Read(out var before,out var free) && !Enough(before,free,(ulong)(2*bytes)+GiB+(GiB>>1))){
-                int desired=AssetDatabase.DesiredWorkerCount;
-                try{
-                    AssetDatabase.DesiredWorkerCount=0;
-                    if(AssetDatabase.DesiredWorkerCount==0)AssetDatabase.ForceToDesiredWorkerCount();
-                }catch(Exception e){
-                    Debug.LogWarning("未能回收空闲导入进程，继续检查内存。"+e.Message);
-                }finally{AssetDatabase.DesiredWorkerCount=desired;}
-                if(Read(out var after,out _))
-                    Debug.Log($"LIVE_MEMORY before={before>>20} after={after>>20} workersRestored={AssetDatabase.DesiredWorkerCount==desired}");
-            }
+            bool training = live && viewer.GetComponent<LiveGaussianSource>().UsesLocalTrainer;
+            if ((training && !CanStartMapping(out _, out _)) ||
+                ((live || viewer.cloud.Count>=500000) && Read(out var before,out var free) &&
+                 !Enough(before,free,(ulong)(2*bytes)+GiB+(GiB>>1))))
+                RetireIdleWorkers();
             if(Read(out var commit,out var ram) && !Enough(commit,ram,(ulong)(2*bytes)+GiB)){
                 // Reclaim unused editor assets before keeping the same Play
                 // safety margin. Never force a collection during XR frames.
                 EditorUtility.UnloadUnusedAssetsImmediate();
+            }
+            if (training && !CanStartMapping(out _, out _))
+            {
+                Debug.LogWarning("GPS-SLAM 启动需要 10 GiB 可用提交额度和 6 GiB 可用内存。");
+                EditorApplication.isPlaying = false;
+                return;
             }
             if(!Check("播放",2*bytes+(long)GiB)){
                 viewer.SuspendForMemory();

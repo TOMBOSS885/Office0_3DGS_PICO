@@ -36,6 +36,8 @@ namespace RoomXR
         public string Summary => summary ?? $"已应用 {applied}  ·  已绘制 {drawn}  ·  合并 {(receiver?.Coalesced ?? 0)+superseded}  ·  {(receiver?.Bytes ?? 0)/1048576d:F1} MiB";
         public void ReopenPreview() => UpdateVideo(true);
         public string Progress => server?.Progress;
+        string partial;
+        public string Partial => server?.Partial ?? partial;
         public int DrawnVersion { get; private set; }
         internal int LastVideoFrame => preview?.LastShown ?? -1;
         internal ulong AppliedSourceFrame { get; private set; } = ulong.MaxValue;
@@ -47,6 +49,7 @@ namespace RoomXR
             get
             {
                 if (Error != null) return Error;
+                if (Partial != null) return Partial;
                 if (Finished) return $"已绘制最终版 v{DrawnVersion}，可继续探索";
                 if (waitingForView) return "最终版已加载，等待相机看到地图。按 A 或 R 复位。";
                 if (receiver == null) return "正在启动 RGB-D 建图端";
@@ -68,7 +71,7 @@ namespace RoomXR
             string root = Path.GetDirectoryName(Application.dataPath);
             bool local = input.source != LiveGaussianSource.Source.TcpServer;
             log = new StreamLog(root, local);
-            log.Receive($"启动 source={input.source} stereo={requireStereo} logs={Folder}");
+            log.Receive($"启动 source={input.source} mode={input.ModeName} stereo={requireStereo} logs={Folder}");
             log.FlushConsole();
             if (!PreviewMemory.Check("实时地图", 1L << 30))
                 throw new InvalidOperationException("系统可用内存不足");
@@ -85,12 +88,12 @@ namespace RoomXR
             }
             if (local)
             {
-                if (!PreviewMemory.Check("本机 RGB-D 融合", limit * 350L + (256L << 20)))
-                    throw new InvalidOperationException("没有足够内存启动本机融合，请降低上限或释放内存。");
+                if (!PreviewMemory.Check("本机 RGB-D 建图", limit * 350L + (256L << 20)))
+                    throw new InvalidOperationException("没有足够内存启动本机建图，请降低上限或释放内存。");
                 server = new LocalMapServer(root, LiveGaussianSource.Python, LiveGaussianSource.RgbdDirectory,
-                    log.Send, limit, input.captureFps, input.publishEvery, input.sampleStride, input.voxelMm,
+                    log.Send, limit, input.captureFps, input.publishEvery, input.LocalBackend(),
                     preview == null ? 0 : input.previewFps, testFrames > 0 ? testFrames : input.frameLimit,
-                    input.estimatePose, input.source == LiveGaussianSource.Source.RealSense ? input.cameraSerial ?? "" : null);
+                    input.source == LiveGaussianSource.Source.RealSense ? input.cameraSerial ?? "" : null);
             }
             else ConnectReceiver(input.host.Trim(), input.port);
         }
@@ -206,8 +209,9 @@ namespace RoomXR
                         }
                         return;
                     }
+                    if (receiver.Partial) partial = $"建图提前中断，已绘制最后有效版 v{DrawnVersion}，可继续探索。";
                     Finished = true;
-                    ReleaseInput("complete");
+                    ReleaseInput(receiver.Partial ? "partial" : "complete");
                     viewer.ReleaseLiveBuffers();
                 }
             }

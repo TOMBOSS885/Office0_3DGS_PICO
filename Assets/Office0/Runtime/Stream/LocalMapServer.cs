@@ -6,6 +6,34 @@ using System.Text;
 
 namespace RoomXR
 {
+    // Keep backend-specific switches out of the transport, receiver and renderer.
+    internal readonly struct LocalMapper
+    {
+        public readonly string Name, Arguments, GpsRoot;
+        public readonly bool NeedsOpenCv;
+
+        LocalMapper(string name, string arguments, bool needsOpenCv = false, string gpsRoot = null)
+        {
+            Name = name;
+            Arguments = $"--mapper {name} " + arguments;
+            NeedsOpenCv = needsOpenCv;
+            GpsRoot = gpsRoot;
+        }
+
+        public static LocalMapper Fusion(int stride, int voxelMm, bool estimatePose) =>
+            new LocalMapper("fusion", $"--tracking {(estimatePose ? "odometry" : "dataset")} --stride {stride} --voxel-mm {voxelMm}", estimatePose);
+
+        public static LocalMapper GpsSlam(string root, string preset, int device, int blocks, bool floatRgb)
+        {
+            if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root))
+                throw new DirectoryNotFoundException("请先在实时高斯地图中选择 GPS-SLAM 仓库目录。");
+            if (preset != "quick" && preset != "balanced" && preset != "detail")
+                throw new ArgumentException("未知的 GPS-SLAM 预设。");
+            return new LocalMapper("gpsslam", $"--gps-preset {preset} --gps-device {device} " +
+                $"--gps-blocks {blocks} --gps-rgb {(floatRgb ? "float32" : "uint8")}", gpsRoot: Path.GetFullPath(root));
+        }
+    }
+
     // Both local inputs launch the remote mapping service. The optional RGB-D viewer and
     // remote map receiver have independent lifetimes.
     internal sealed class LocalMapServer : IDisposable
@@ -14,8 +42,9 @@ namespace RoomXR
         readonly Action<string> log;
         readonly Stopwatch clock = Stopwatch.StartNew();
         volatile int port, videoPort;
-        volatile string videoSession, failure, progress;
+        volatile string videoSession, failure, progress, partial;
         public string Progress => progress;
+        public string Partial => partial;
         volatile string lastError;
         bool stopping;
         public int Port => port;
@@ -33,8 +62,8 @@ namespace RoomXR
         }
 
         public LocalMapServer(string root, string python, string rgbd, Action<string> output,
-                                int maxPoints, int fps, int batch, int stride, int voxelMm,
-                                int videoFps, int frames = 0, bool estimatePose = false, string serial = null)
+                                int maxPoints, int fps, int batch, LocalMapper mapper,
+                                int videoFps, int frames = 0, string serial = null)
         {
             log = output;
             if (string.IsNullOrWhiteSpace(python)) python = DefaultPython;
@@ -45,7 +74,6 @@ namespace RoomXR
                 if (serial.Length > 0 && !System.Text.RegularExpressions.Regex.IsMatch(serial, "^[a-zA-Z0-9_-]+$"))
                     throw new ArgumentException("无效的相机序列号。");
                 source = "--source realsense" + (serial.Length > 0 ? $" --serial {serial}" : "");
-                estimatePose = true;
             }
             else
             {
@@ -57,7 +85,7 @@ namespace RoomXR
             string prefix = string.Equals(Path.GetFileName(python), "py.exe", StringComparison.OrdinalIgnoreCase) ? "-3.12 " : "";
             string video = videoFps > 0 ? $" --preview-port 0 --preview-fps {videoFps}" : " --no-preview";
             var info = new ProcessStartInfo(python, prefix + $"-B -u -X utf8 \"{script}\" --managed --bind 127.0.0.1 --port 0 " +
-                $"{source} --tracking {(estimatePose ? "odometry" : "dataset")} --fps {fps} --batch {batch} --stride {stride} --voxel-mm {voxelMm} " +
+                $"{source} {mapper.Arguments} --fps {fps} --batch {batch} " +
                 $"--max-points {maxPoints} --frames {frames}" + video)
             {
                 WorkingDirectory = root, CreateNoWindow = true, UseShellExecute = false,
@@ -68,7 +96,8 @@ namespace RoomXR
             info.EnvironmentVariables["OMP_NUM_THREADS"] = "1";
             info.EnvironmentVariables["OPENCV_FOR_THREADS_NUM"] = "2";
             string runtime = Path.Combine(root, "UserSettings", "CameraRuntime");
-            if (estimatePose && Directory.Exists(runtime))
+            if (mapper.GpsRoot != null) info.EnvironmentVariables["GPS_SLAM_ROOT"] = mapper.GpsRoot;
+            if ((serial != null || mapper.NeedsOpenCv) && Directory.Exists(runtime))
                 info.EnvironmentVariables["PYTHONPATH"] = runtime + Path.PathSeparator + info.EnvironmentVariables["PYTHONPATH"];
             child = new Process { StartInfo = info };
             child.OutputDataReceived += (_, e) =>
@@ -87,11 +116,18 @@ namespace RoomXR
                         videoPort = p;
                     }
                 }
-                if (e.Data.Contains(" INFO fusion "))
+                if (e.Data.Contains(" INFO gps_start ")) progress = "正在初始化 GPS-SLAM · CUDA";
+                if (e.Data.Contains(" INFO fusion ") || e.Data.Contains(" INFO gps_progress ") ||
+                    e.Data.Contains(" partial="))
                 {
                     string[] parts = e.Data.Split(' ');
                     string Field(string key) => Array.Find(parts, s => s.StartsWith(key+"=", StringComparison.Ordinal))?.Substring(key.Length+1);
-                    progress = $"输入 {Field("done")}/{Field("total")}   融合 {Field("integrated")}   跳号 {Field("inputGaps")}   未跟踪 {Field("lost")}   无深度 {Field("noDepth")}   {Field("fps")} FPS";
+                    if (Field("partial") != null)
+                        partial = $"第 {Field("failed")} 帧跟踪中断，保留前 {Field("partial")} 帧的地图。请保持视野重叠后重新开始。";
+                    else if (Field("mapped") != null)
+                        progress = $"GPS-SLAM   输入 {Field("done")}/{Field("total")}   已优化至 {Field("mapped")}   跳号 {Field("inputGaps")}   {Field("fps")} FPS";
+                    else
+                        progress = $"输入 {Field("done")}/{Field("total")}   融合 {Field("integrated")}   跳号 {Field("inputGaps")}   未跟踪 {Field("lost")}   无深度 {Field("noDepth")}   {Field("fps")} FPS";
                 }
                 if (e.Data.Contains(" ERROR mapping failed:") ||
                     e.Data.StartsWith("ValueError:", StringComparison.Ordinal) ||
@@ -104,7 +140,7 @@ namespace RoomXR
                 lastError = e.Data;
                 log("stderr " + e.Data);
             };
-            log($"启动 RGB-D 建图 fps={fps} batch={batch} limit={maxPoints}");
+            log($"启动 RGB-D 建图 mapper={mapper.Name} fps={fps} batch={batch} limit={maxPoints}");
             try
             {
                 child.Start();

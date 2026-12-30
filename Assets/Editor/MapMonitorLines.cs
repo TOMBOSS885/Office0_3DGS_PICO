@@ -46,10 +46,14 @@ internal static class MapMonitorLines
         if (line.StartsWith("LIVE_TX "))
         {
             if (line.Contains(" INFO listen ")) return ("OK", $"[地图发送] 监听 {V("bind")}:{V("port")}");
+            if (line.Contains(" INFO gps_start ")) return ("INFO", $"[地图] GPS-SLAM   GPU {V("gpu")}   {V("preset")}   每 {V("interval")} 帧优化 {V("iters")} 次");
+            if (line.Contains(" INFO gps_progress ")) return ("OK", $"[地图] GPS-SLAM   输入 {V("done")}/{V("total")}   已优化至 {V("mapped")}   跳号 {V("inputGaps")}   {V("fps")} FPS");
+            if (line.Contains(" INFO gps_finished status=partial")) return ("WAIT", $"[地图] 跟踪中断，保留至第 {V("mapped")} 帧的有效地图");
             if (line.Contains(" INFO fusion ")) return (V("tracking")=="lost"?"WAIT":"OK", $"[地图] 输入 {V("done")}/{V("total")}   融合 {V("integrated")}   跳号 {V("inputGaps")}   未跟踪 {V("lost")}   无深度 {V("noDepth")}   {V("fps")} FPS");
             if (line.Contains(" INFO send peer="))
             {
                 if (V("kind") == "HEARTBEAT") return default;
+                if (V("kind") == "COMPLETE" && V("tag") == "PARTIAL") return ("WAIT", $"[地图发送] 建图中断，保留 v{V("rev")}");
                 if (V("kind") == "COMPLETE") return ("OK", $"[地图发送] 发送完成   v{V("rev")}");
                 string update = V("kind") == "SNAPSHOT" ? "全图" : ActionName(V("tag"));
                 return ("OK", $"[地图发送] {update} v{V("rev")}   {V("blocks")} 块   {Size(line)}   {V("ms")} ms");
@@ -68,8 +72,8 @@ internal static class MapMonitorLines
         if (rx.StartsWith("drawn="))
             return ("OK", $"[绘制] v{V("drawn")}   纳入至帧 {V("input")}   就绪至绘制 {V("readyToDrawMs")} ms");
         if (rx.StartsWith("end="))
-            return (V("end") == "error" ? "WAIT" : "INFO",
-                $"[汇总] 接收 {V("received")}   应用 {V("applied")}   绘制 {V("rendered")}   合并 {V("merged")}   替换 {V("superseded")}   {Size(line)}");
+            return (V("end") is "error" or "partial" ? "WAIT" : "INFO",
+                $"[汇总] {(V("end") == "partial" ? "提前中断   " : "")}接收 {V("received")}   应用 {V("applied")}   绘制 {V("rendered")}   合并 {V("merged")}   替换 {V("superseded")}   {Size(line)}");
         if (rx.StartsWith("error=") || rx.StartsWith("safety=")) return ("WAIT", "[异常] " + rx.Substring(rx.IndexOf('=')+1));
         if (rx.StartsWith("waitingForDraw=")) return ("WAIT", "[绘制] 等待视野内出现地图，可按 A 或 R 复位");
         if (rx.StartsWith("resumeMs=")) return ("EVENT", $"[恢复] 重新绘制耗时 {V("resumeMs")} ms");
