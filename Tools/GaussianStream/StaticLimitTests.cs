@@ -116,8 +116,9 @@ internal static class StaticLimitTests
         Reject(() => source.OpenFile(path), "最多支持 4,000,000");
         Check(PreviewMemory.calls == 0 && viewer.cloud == old, "over-limit before memory preflight");
         Write(path, 500_000);
-        Reject(() => source.OpenFile(path), "内存不足");
-        Check(PreviewMemory.calls == 1 && viewer.cloud == old, "memory gate");
+        try { source.OpenFile(path); throw new Exception("accepted missing payload"); }
+        catch (EndOfStreamException) { }
+        Check(PreviewMemory.calls == 1 && viewer.cloud == old, "low memory warning did not replace the old model");
 
         source.maxPoints = 2;
         Write(path, 2, rows: 2);
