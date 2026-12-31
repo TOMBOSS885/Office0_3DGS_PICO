@@ -15,6 +15,7 @@ namespace RoomXR
     {
         const string Menu="3DGS/验证选点（模拟手柄）";
         const string HandMenu="3DGS/验证手势选点（无需头显）";
+        const string TrialMenu="3DGS/验证本机实验回传（模拟输入）";
         static void Check(bool ok,string label){
             if(!ok)throw new InvalidOperationException("Point test: "+label);
         }
@@ -49,12 +50,16 @@ namespace RoomXR
             Debug.Log("POINT_CHECK geometry=PASS");
         }
 
+        [MenuItem(TrialMenu,true)]
         [MenuItem(HandMenu,true)]
         [MenuItem(Menu,true)]
         static bool CanCheck()=>!EditorApplication.isPlayingOrWillChangePlaymode && !EditorApplication.isCompiling;
 
+        [MenuItem(TrialMenu)]
+        static void TrialCheck()=>HandCheck(true);
         [MenuItem(HandMenu)]
-        internal static void HandCheck(){
+        static void CheckHands()=>HandCheck(false);
+        static void HandCheck(bool trial){
             if(!CanCheck())return;
             Geometry();
             var temp=new GameObject("Hand selection check"){hideFlags=HideFlags.HideAndDontSave,layer=31};
@@ -87,6 +92,7 @@ namespace RoomXR
                 Check(grid!=null,"small cloud binding");grid.Complete();
                 var pointer=temp.AddComponent<PreviewPointing>();
                 pointer.Initialize(viewer,cam);
+                if(trial)pointer.BeginSimulatedTrial();
                 int calls=0;
                 viewer.TestPointSelected+=p=>calls++;
                 int external=0;
@@ -108,12 +114,31 @@ namespace RoomXR
                     viewer.LastPoint.Value.ByGesture && viewer.LastPoint.Value.WorldPosition.x>.15f,"fixed ray on release");
                 Frames(12,l:true);Frames(4);Check(calls==1,"USB missing");
                 viewer.usesEyeGaze=true;
+                viewer.MeasuredEyes=Vector3.forward;
                 Frames(12,l:true);Frames(3);
                 Check(calls==2 && viewer.LastPoint?.Source==PointSource.Eyes &&
                     viewer.LastPoint.Value.ByGesture && viewer.LastPoint.Value.WorldPosition.x<.02f,"gaze hand");
                 Frames(55,true,true);Frames(5);Check(calls==2 && viewer.LastPoint==null,"clear chord");
                 Frames(12,r:true);Frames(2,controller:true);Frames(50,r:true);Frames(5);
                 Check(calls==2 && viewer.LastPoint==null,"controller preemption");
+                if(trial){
+                    viewer.usesEyeGaze=false;
+                    var controller=new PreviewHand{tracked=true,pose=Pose.identity,stick=new Vector2(.1f,.2f)};
+                    pointer.Step(controller,default,false,false,1f/90);
+                    controller.trigger=true;controller.triggerValue=.9f;
+                    pointer.Step(controller,default,false,false,1f/90);
+                    Check(calls==3 && viewer.LastPoint?.Source==PointSource.LeftRay,"controller trial");
+                    pointer.SendMessage("OnApplicationFocus",false);
+                    pointer.Step(controller,default,false,false,1f/90);
+                    Check(calls==3,"held trigger after refocus");
+                    controller.trigger=false;controller.triggerValue=0;
+                    controller.pose=new Pose(Vector3.up*10,Quaternion.identity);
+                    pointer.Step(controller,default,false,false,1f/90);
+                    controller.trigger=true;
+                    pointer.Step(controller,default,false,false,1f/90);
+                    Check(calls==3,"miss after refocus");
+                    pointer.StopExperiment();
+                }
                 Check(external==0,"test reached external listener");
                 Debug.Log($"HAND_POINT_CHECK PASS simulated=true events={calls} skins=true ray=true gaze=true clear=true reconnect=true");
             }finally{

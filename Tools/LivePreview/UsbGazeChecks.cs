@@ -31,6 +31,7 @@ static class UsbGazeChecks
         Check(d.Read(1).received==0,"wrong ID");
         Ack(Id,1,1,2);Sample(1,2000000,true,2);
         var s=d.Read(3);
+        Check(s.sourceNs==2000000,"original headset clock preserved");
         Check(s.state==UsbGazeClient.Link.Live && s.z>0 && Math.Abs(s.x/s.z-.2f)<1e-5f && s.y>0,"head-relative conversion");
         Sample(1,1000000,true,40);Sample(1,2000000,true,90);
         Ack(Id,1,1,105);
