@@ -5,9 +5,10 @@ namespace RoomXR
     internal readonly struct FingerSample
     {
         public readonly float Index, Middle;
-        public readonly bool Tracked;
-        public FingerSample(float index, float middle)
+        public readonly bool Tracked, NativeIndex;
+        public FingerSample(float index, float middle, bool nativeIndex = false)
         {
+            NativeIndex = nativeIndex;
             Index = index;
             Middle = middle;
             Tracked = index >= 0 && index < .3f && middle >= 0 && middle < .3f;
@@ -20,7 +21,7 @@ namespace RoomXR
     // Selections commit on release so a two-hand clear can't select first.
     internal struct HandGesturePolicy
     {
-        const float Close = .023f, Open = .037f;
+        const float Close = .026f, Open = .038f;
         const float SwitchDelay = .30f, NeutralTime = .08f;
         const float ClickTime = .05f, ClearTime = .45f;
         enum Pose { Missing, Waiting, Neutral, Index, Middle, Ambiguous }
@@ -33,13 +34,17 @@ namespace RoomXR
             public Pose Update(FingerSample sample, float dt)
             {
                 if (!sample.Tracked) { this = default; return Pose.Missing; }
-                bool index = sample.Index <= (last == Pose.Index ? Open : Close);
+                bool index = sample.NativeIndex || sample.Index <= (last == Pose.Index ? Open : Close);
                 bool middle = sample.Middle <= (last == Pose.Middle ? Open : Close);
                 if (last == Pose.Missing || last == Pose.Waiting)
                 {
-                    neutral = sample.Index > Open && sample.Middle > Open ? neutral + dt : 0;
+                    neutral = !index && sample.Index > Open && sample.Middle > Open ? neutral + dt : 0;
                     return last = neutral >= NeutralTime ? Pose.Neutral : Pose.Waiting;
                 }
+                // The middle finger often approaches the thumb during index
+                // release. Keep a recognised pinch until it opens.
+                if (index && (sample.NativeIndex || last == Pose.Index || sample.Index + .005f < sample.Middle))
+                    middle = false;
                 if (index && middle) { neutral = 0; return last = Pose.Ambiguous; }
                 if (last == Pose.Ambiguous) return last = Pose.Waiting;
                 return last = index ? Pose.Index : middle ? Pose.Middle : Pose.Neutral;

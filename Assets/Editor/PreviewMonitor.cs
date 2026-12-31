@@ -329,6 +329,7 @@ internal static class PreviewMonitor
         }else if(line.StartsWith("LIVE_GESTURE action=")){
             string action=Value(line,"action");
             string label=action switch {
+                "LeftPinch"=>"左手捏合中","RightPinch"=>"右手捏合中","Cancel"=>"手势已取消",
                 "Ray"=>"右手捏合，尝试选射线","Gaze"=>"左手捏合，尝试选圆圈",
                 "Clear"=>"双手清除","Forward"=>"前进","Back"=>"后退",_=>action
             };

@@ -21,6 +21,7 @@ namespace RoomXR
         readonly Transform eye;
         readonly Renderer cursor,marker;
         readonly HandView left,right;
+        public bool HandsLoaded=>left.SkinReady && right.SkinReady;
         public bool ModelsLoaded=>left.Model && right.Model;
 
         static GameObject Child(Transform parent,string name){
@@ -63,10 +64,12 @@ namespace RoomXR
             readonly GameObject group;
             readonly PreviewPointVisuals owner;
             readonly Color color;
-            LineRenderer fingers;
-            Renderer thumb,index,middle;
+            readonly bool isLeft;
+            HandGestureModel handModel;
+            public bool SkinReady => handModel?.Ready == true;
+            public void ReleaseSkin()=>handModel?.Dispose();
             public HandView(PreviewPointVisuals owner,bool left){
-                this.owner=owner;color=left?Left:Right;
+                this.owner=owner;isLeft=left;color=left?Left:Right;
                 group=Child(owner.root.transform,left?"Left controller":"Right controller");
                 group.SetActive(false);
                 // Use the SDK's PICO 4 models directly. ControllerLoader's
@@ -87,7 +90,7 @@ namespace RoomXR
                 if(group.activeSelf!=tracked)group.SetActive(tracked);
                 if(!tracked)return;
                 if(Model && Model.activeSelf==gesture)Model.SetActive(!gesture);
-                if(fingers && fingers.gameObject.activeSelf!=gesture)fingers.gameObject.SetActive(gesture);
+                if(!gesture)handModel?.Hide();
             }
             public void Show(bool tracked,Pose pose,Ray ray,Vector3 end,bool hit,bool trim){
                 ShowInput(tracked,false);
@@ -98,22 +101,8 @@ namespace RoomXR
             public void ShowFingers(GestureHand hand,bool held,bool drawRay,Vector3 end,bool hit){
                 ShowInput(hand.Sample.Tracked,true);
                 if(!hand.Sample.Tracked)return;
-                if(!fingers){
-                    fingers=Child(group.transform,"Tracked fingertips").AddComponent<LineRenderer>();
-                    Configure(fingers,owner.ink);
-                    fingers.useWorldSpace=true;fingers.positionCount=6;
-                    fingers.widthMultiplier=.006f;
-                    thumb=owner.Ring("Thumb");index=owner.Ring("Index");middle=owner.Ring("Middle");
-                    foreach(var tip in new[]{thumb,index,middle})tip.transform.SetParent(fingers.transform,false);
-                }
-                Color tint=held?Color.white:color;
-                owner.Style(fingers,tint,0,true);
-                fingers.SetPosition(0,hand.Thumb);fingers.SetPosition(1,hand.Wrist);
-                fingers.SetPosition(2,hand.Knuckle);fingers.SetPosition(3,hand.Index);
-                fingers.SetPosition(4,hand.Knuckle);fingers.SetPosition(5,hand.Middle);
-                owner.Place(thumb,hand.Thumb,tint,.042f,true);
-                owner.Place(index,hand.Index,tint,.042f,true);
-                owner.Place(middle,hand.Middle,tint,.032f,true);
+                handModel??=new HandGestureModel(group.transform,isLeft,color);
+                handModel.Show(hand,held);
                 if(drawRay)ShowRay(hand.Aim,end,hit,held);
                 else Beam.enabled=Tip.enabled=false;
             }
@@ -171,6 +160,7 @@ namespace RoomXR
         }
         public void Dispose(){
             Visible(false);
+            left.ReleaseSkin();right.ReleaseSkin();
             Remove(root);Remove(ink);Remove(quad);
         }
     }

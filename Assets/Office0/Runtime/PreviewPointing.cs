@@ -91,6 +91,7 @@ namespace RoomXR
             useGestures=Application.isPlaying && GestureFallback;
             if(Application.isPlaying)UnityEditor.SessionState.EraseString(SummaryKey);
         }
+        internal bool HandsLoaded=>graphics?.HandsLoaded==true;
         internal bool HasModels=>graphics!=null && graphics.ModelsLoaded;
         internal void Cleanup(){
             gestures.Reset();

@@ -33,8 +33,13 @@ namespace RoomXR
         {
             GestureHand l = default, r = default;
             if (!controller) input.Read(tracking, out l, out r);
+            bool wasLeft = LeftHeld, wasRight = RightHeld;
             var action = Step(controller, l, r, canGaze, eyes,
                 nav ? Mathf.Clamp(nav.pinchHoldSeconds,.2f,1f) : .6f, dt);
+            if (LeftHeld && !wasLeft) Debug.Log("LIVE_GESTURE action=LeftPinch");
+            if (RightHeld && !wasRight) Debug.Log("LIVE_GESTURE action=RightPinch");
+            if ((wasLeft || wasRight) && !LeftHeld && !RightHeld && action == GestureAction.None)
+                Debug.Log("LIVE_GESTURE action=Cancel");
             bool walk = action == GestureAction.Forward || action == GestureAction.Back;
             if (walk && nav && nav.allowHandMovement)
             {

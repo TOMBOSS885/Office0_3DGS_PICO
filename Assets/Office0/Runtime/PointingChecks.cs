@@ -95,15 +95,15 @@ namespace RoomXR
                 var right=new Ray(Vector3.zero,new Vector3(.2f,0,1));
                 GestureHand Sample(bool closed,Ray aim)=>new GestureHand{
                     Sample=new FingerSample(closed ? .018f : .07f,.06f),Aim=aim,
-                    Wrist=new Vector3(.1f,-.1f,.3f),Knuckle=new Vector3(.1f,-.1f,.4f),
-                    Thumb=new Vector3(.08f,-.1f,.42f),Index=new Vector3(.09f,-.1f,.43f),
-                    Middle=new Vector3(.12f,-.1f,.46f)};
+                    Wrist=new Vector3(.1f,-.1f,.3f),Index=new Vector3(.09f,-.1f,.43f)};
                 void Frames(int count,bool l=false,bool r=false,bool controller=false){
                     for(int i=0;i<count;i++)pointer.Step(new PreviewHand{tracked=controller,pose=Pose.identity},
                         default,false,false,1f/90,Sample(l,straight),Sample(r,r?right:straight));
                 }
                 viewer.requireTrackedEyes=true;
-                Frames(55);Frames(14,r:true);Frames(3);
+                Frames(55);
+                Check(pointer.HandsLoaded,"left and right skinned hands");
+                Frames(14,r:true);Frames(3);
                 Check(calls==1 && viewer.LastPoint?.Source==PointSource.RightHandRay &&
                     viewer.LastPoint.Value.ByGesture && viewer.LastPoint.Value.WorldPosition.x>.15f,"fixed ray on release");
                 Frames(12,l:true);Frames(4);Check(calls==1,"USB missing");
@@ -115,7 +115,7 @@ namespace RoomXR
                 Frames(12,r:true);Frames(2,controller:true);Frames(50,r:true);Frames(5);
                 Check(calls==2 && viewer.LastPoint==null,"controller preemption");
                 Check(external==0,"test reached external listener");
-                Debug.Log($"HAND_POINT_CHECK PASS simulated=true events={calls} ray=true gaze=true clear=true reconnect=true");
+                Debug.Log($"HAND_POINT_CHECK PASS simulated=true events={calls} skins=true ray=true gaze=true clear=true reconnect=true");
             }finally{
                 RenderTexture.active=old;
                 if(temp.TryGetComponent<PreviewPointing>(out var pointer))pointer.Cleanup();

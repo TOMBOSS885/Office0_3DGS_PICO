@@ -13,8 +13,8 @@ namespace RoomXR
     {
         XRHandSubsystem provider;
         int updatedFrame = -1;
-        TrackedDevice aimDevice;
-        IntegerControl flags;
+        readonly PicoAim leftAim = new PicoAim(CommonUsages.LeftHand);
+        readonly PicoAim rightAim = new PicoAim(CommonUsages.RightHand);
 
         public bool Running => provider != null && provider.running;
 
@@ -30,8 +30,8 @@ namespace RoomXR
             if (provider != null) provider.updatedHands -= Updated;
             provider = null;
             updatedFrame = -1;
-            aimDevice = null;
-            flags = null;
+            leftAim.Reset();
+            rightAim.Reset();
         }
 
         public void Read(Transform space, out GestureHand left, out GestureHand right)
@@ -49,44 +49,61 @@ namespace RoomXR
 
             left = GestureHand.FromJoints(provider.leftHand, space);
             right = GestureHand.FromJoints(provider.rightHand, space);
-            if (right.Sample.Tracked && TryAim(space, out var ray))
-                right.Aim = ray;
+            leftAim.Apply(space, ref left);
+            rightAim.Apply(space, ref right);
         }
 
-        // PicoAimHand is registered by the optional Live Preview package.
-        // Query its controls without making a clean checkout depend on that package.
-        bool TryAim(Transform space, out Ray ray)
+        // Optional PICO controls are looked up by layout. XR Hands joints
+        // remain usable on machines without the Live Preview package.
+        sealed class PicoAim
         {
-            ray = default;
-            if (aimDevice == null || !aimDevice.added)
+            readonly UnityEngine.InputSystem.Utilities.InternedString side;
+            TrackedDevice device;
+            IntegerControl flags;
+            ButtonControl pressed;
+            public PicoAim(UnityEngine.InputSystem.Utilities.InternedString side) => this.side = side;
+            public void Reset() { device = null; flags = null; pressed = null; }
+
+            public void Apply(Transform space, ref GestureHand hand)
             {
-                aimDevice = null;
-                flags = null;
-                foreach (var device in InputSystem.devices)
+                if (!hand.Sample.Tracked) return;
+                if (device == null || !device.added)
                 {
-                    if (device is not TrackedDevice tracked || device.layout != "PicoAimHand" ||
-                        device.usages.Count == 0 || device.usages[0] != CommonUsages.RightHand) continue;
-                    aimDevice = tracked;
-                    flags = tracked.TryGetChildControl<IntegerControl>("aimFlags");
-                    break;
+                    Reset();
+                    foreach (var candidate in InputSystem.devices)
+                    {
+                        if (candidate is not TrackedDevice tracked || candidate.layout != "PicoAimHand" ||
+                            candidate.usages.Count == 0 || candidate.usages[0] != side) continue;
+                        device = tracked;
+                        flags = device.TryGetChildControl<IntegerControl>("aimFlags");
+                        pressed = device.TryGetChildControl<ButtonControl>("indexPressed");
+                        break;
+                    }
                 }
+                const int computed = 1, rayValid = 2, indexPinching = 4;
+                if (flags == null || !device.isTracked.isPressed ||
+                    Time.realtimeSinceStartupAsDouble - device.lastUpdateTime > .1) return;
+                int aim = flags.ReadValue();
+                if ((aim & computed) == 0) return;
+                if ((aim & indexPinching) != 0 || pressed?.isPressed == true)
+                    hand.Sample = new FingerSample(hand.Sample.Index, hand.Sample.Middle, true);
+                if ((aim & rayValid) == 0) return;
+                var p = device.devicePosition.ReadValue();
+                var q = device.deviceRotation.ReadValue();
+                float norm = Quaternion.Dot(q, q);
+                if (!(p.sqrMagnitude < 1e6f && norm > .5f && norm < 1.5f)) return;
+                hand.Aim = new Ray(space.TransformPoint(p), space.TransformDirection(q.normalized * Vector3.forward));
             }
-            const int computedAndValid = 1 | 2; // PICO HandAimStatus.AimComputed | AimRayValid
-            if (flags == null || !aimDevice.isTracked.isPressed ||
-                (flags.ReadValue() & computedAndValid) != computedAndValid) return false;
-            var p = aimDevice.devicePosition.ReadValue();
-            var q = aimDevice.deviceRotation.ReadValue();
-            float norm = Quaternion.Dot(q, q);
-            if (!(p.sqrMagnitude < 1e6f && norm > .5f && norm < 1.5f)) return false;
-            ray = new Ray(space.TransformPoint(p), space.TransformDirection(q.normalized * Vector3.forward));
-            return true;
         }
     }
 
     internal struct GestureHand
     {
         public FingerSample Sample;
-        public Vector3 Wrist, Knuckle, Thumb, Index, Middle;
+        // Borrowed from XR Hands for this frame only.
+        public XRHand Joints;
+        public Transform Space;
+        public Vector3 Wrist, Index;
         public Ray Aim;
 
         static bool Joint(XRHand hand, XRHandJointID id, out Vector3 p)
@@ -110,9 +127,8 @@ namespace RoomXR
             var origin = space.TransformPoint(knuckle);
             return new GestureHand {
                 Sample = new FingerSample(Vector3.Distance(thumb, index), Vector3.Distance(thumb, middle)),
-                Wrist = space.TransformPoint(wrist), Knuckle = origin,
-                Thumb = space.TransformPoint(thumb), Index = space.TransformPoint(index),
-                Middle = space.TransformPoint(middle),
+                Joints = hand, Space = space,
+                Wrist = space.TransformPoint(wrist), Index = space.TransformPoint(index),
                 Aim = new Ray(origin, space.TransformDirection(axis))
             };
         }

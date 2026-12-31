@@ -69,6 +69,12 @@ static class HandGesturePolicyChecks
         Quiet(Open,Open,.12f,"cancel short chord");
         Quiet(Fist,Fist,.8f,"no action from fist");
         Quiet(Open,Open,.25f,"release ambiguous");
+        Quiet(Open,new FingerSample(.033f,.021f,true),.13f,"native pinch near middle finger");
+        Check(Tick(Open,Open)==A.Ray,"native index signal");
+        Quiet(Open,Open,.14f,"neutral");
+        Quiet(Open,new FingerSample(.024f,.035f),.1f,"near pinch");
+        Quiet(Open,new FingerSample(.021f,.020f),.1f,"middle curled during index pinch");
+        Check(Tick(Open,Open)==A.Ray,"index keeps ownership");
     }
 
     static void Switching()
