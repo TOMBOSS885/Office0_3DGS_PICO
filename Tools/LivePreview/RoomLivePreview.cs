@@ -41,13 +41,14 @@ public static class RoomLivePreview
         var timing=File.ReadAllText("PreviewTiming.txt").Trim().Split(' ');
         viewer.previewOpacity=float.Parse(File.ReadAllText("PreviewOpacity.txt"),System.Globalization.CultureInfo.InvariantCulture);
         viewer.previewHz=int.Parse(timing[4]);
+        if(timing.Length>5)viewer.lodRefreshHz=int.Parse(timing[5]);
         viewer.previewMirror=timing[3]=="1";
         viewer.dynamicLod=timing[2]!="1" && !System.Array.Exists(Environment.GetCommandLineArgs(),s=>s=="-fixedLod");
         SessionState.SetInt("RoomXR.Preview.Target",int.Parse(timing[0]));
         SessionState.SetInt("RoomXR.Preview.Queue",int.Parse(timing[1]));
         SessionState.SetBool("RoomXR.Preview.Measure",timing[2]=="1");
         viewer.drawInSceneView=false;
-        Debug.Log($"LIVE_READY {SystemInfo.graphicsDeviceType} gpu={SystemInfo.graphicsDeviceName} loader={Provider} count={viewer.cloud.Count} SH={viewer.cloud.Degree}");
+        Debug.Log($"LIVE_READY {SystemInfo.graphicsDeviceType} gpu={SystemInfo.graphicsDeviceName} loader={Provider} count={viewer.cloud.Count} SH={viewer.cloud.Degree} previewHz={viewer.previewHz} lodHz={viewer.lodRefreshHz}");
         if(Application.isBatchMode){
             if(!PreviewMemory.Read(out var commit,out var ram) || !PreviewMemory.Enough(commit,ram,0)
                || PreviewMemory.Enough(512UL<<20,16UL<<30,0) || PreviewMemory.Enough(16UL<<30,512UL<<20,0)

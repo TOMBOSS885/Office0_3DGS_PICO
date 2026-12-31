@@ -244,7 +244,7 @@ namespace RoomXR
             Debug.Log($"LIVE_TEST fast={viewer.fastPreview}");
             start=Time.realtimeSinceStartup;
             warmupUntil=start+2f;
-            Debug.Log($"LIVE_PLAY gpu={SystemInfo.graphicsDeviceName} cloud={(viewer.cloud?viewer.cloud.Count:0)} SH={Mathf.Min(viewer.cloud?viewer.cloud.Degree:2,viewer.shDegree)} mobile={viewer.mobilePass} mirror={viewer.previewMirror} degrees={viewer.focusDegrees} opacity={viewer.previewOpacity}");
+            Debug.Log($"LIVE_PLAY gpu={SystemInfo.graphicsDeviceName} cloud={(viewer.cloud?viewer.cloud.Count:0)} SH={Mathf.Min(viewer.cloud?viewer.cloud.Degree:2,viewer.shDegree)} mobile={viewer.mobilePass} mirror={viewer.previewMirror} degrees={viewer.focusDegrees} opacity={viewer.previewOpacity} previewHz={viewer.previewHz} lodHz={viewer.lodRefreshHz}");
         }
         void OnDestroy(){
             if(pointing){pointing.enabled=false;Destroy(pointing);}
@@ -281,7 +281,7 @@ namespace RoomXR
             foreach(var d in displays)if(d.running){passes=d.GetRenderPassCount();d.TryGetDisplayRefreshRate(out hz);break;}
             var h=InputDevices.GetDeviceAtXRNode(XRNode.Head);
             if(viewer.usbEyes)Debug.Log("LIVE_USB "+viewer.usbEyes.Summary);
-            if(viewer.lodActive)Debug.Log($"LIVE_LOD focus={(viewer.usesEyeGaze?"eyes":"head")} eyeDevices={trackers.Count} core={viewer.FocusCount} visible={viewer.VisibleCount} load={viewer.lodPressure:F3} updates={viewer.LodUpdates}");
+            if(viewer.lodActive)Debug.Log($"LIVE_LOD focus={(viewer.usesEyeGaze?"eyes":"head")} eyeDevices={trackers.Count} core={viewer.FocusCount} visible={viewer.VisibleCount} load={viewer.lodPressure:F3} updates={viewer.LodUpdates} deferred={viewer.LodDeferred} hz={viewer.lodRefreshHz}");
             h.TryGetFeatureValue(CommonUsages.isTracked,out bool tracked);
             float ipd=head.stereoEnabled?Vector3.Distance(head.GetStereoViewMatrix(Camera.StereoscopicEye.Left).inverse.GetColumn(3),head.GetStereoViewMatrix(Camera.StereoscopicEye.Right).inverse.GetColumn(3)):0;
             Debug.Log($"LIVE_XR fps={frames/(t-start):F1} stereo={head.stereoEnabled} twoEyeViews={ipd>.01f} passes={passes} size={XRSettings.eyeTextureWidth}x{XRSettings.eyeTextureHeight} headTracked={tracked} controllerL={InputDevices.GetDeviceAtXRNode(XRNode.LeftHand).isValid} controllerR={InputDevices.GetDeviceAtXRNode(XRNode.RightHand).isValid} visible={viewer.VisibleCount} late={late}/{frames}");

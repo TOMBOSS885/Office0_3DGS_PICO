@@ -5,6 +5,7 @@ param(
     [ValidateRange(0,0.5)][double]$OpacityTarget=0.16,
     [ValidateSet(-1,45,60,72,90,120)][int]$TargetFps=-1,
     [ValidateSet(0,60,72,80,90,100,120)][int]$PaceHz=90,
+    [ValidateSet(30,45,60,72,90,120)][int]$LodHz=60,
     [ValidateSet(1,2)][int]$QueueDepth=1,
     [switch]$MeasurePacing,
     [switch]$FixedLod,
@@ -57,7 +58,7 @@ $settings.dependencies | Add-Member NoteProperty $pkg.name ('file:'+$Plugin.Repl
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'LivePreview\RoomLivePreview.cs') -Destination (Join-Path $stage 'Assets\Editor\RoomLivePreview.cs') -Force
 [IO.File]::WriteAllText((Join-Path $stage 'PreviewScene.txt'),$Scene)
 [IO.File]::WriteAllText((Join-Path $stage 'PreviewOpacity.txt'),$OpacityTarget.ToString([Globalization.CultureInfo]::InvariantCulture))
-[IO.File]::WriteAllText((Join-Path $stage 'PreviewTiming.txt'),"$TargetFps $QueueDepth $([int]$MeasurePacing.IsPresent) $([int]$Mirror.IsPresent) $PaceHz")
+[IO.File]::WriteAllText((Join-Path $stage 'PreviewTiming.txt'),"$TargetFps $QueueDepth $([int]$MeasurePacing.IsPresent) $([int]$Mirror.IsPresent) $PaceHz $LodHz")
 $arguments=@('-projectPath',('"'+$stage+'"'),'-buildTarget','Win64','-force-d3d11','-logFile',('"'+$log+'"'),'-executeMethod','RoomLivePreview.Open')
 if($ConfigureOnly){$arguments+=@('-batchmode','-quit')}
 if($FixedLod){$arguments+='-fixedLod'}

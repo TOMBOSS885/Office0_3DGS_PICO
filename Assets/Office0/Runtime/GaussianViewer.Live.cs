@@ -148,6 +148,7 @@ namespace RoomXR
             if(!v.job.IsCompleted || (b.surface!=null && !b.surface.Ready))return false;
             v.Publish(b.bins);
             v.last=Matrix4x4.zero;v.lastLod=default;v.lastFocus=default;
+            nextLodAt=0;
             bool nextLod=b.lod!=null;
             b.layout.Commit(data);
             UploadedPoints=b.layout.Changed;

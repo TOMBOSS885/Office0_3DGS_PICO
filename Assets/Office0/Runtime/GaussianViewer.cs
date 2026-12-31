@@ -61,6 +61,8 @@ namespace RoomXR
         [Range(3f,16f)] public float focusDegrees=8f;
         [Tooltip("根据渲染耗时调整外围采样。中心原画区不参与降级。")]
         public bool adaptiveLod=true;
+        [Tooltip("注视区域可见列表的最高更新频率。头显仍按 Preview Hz 渲染，较低值可减少外围筛选开销。")]
+        [Range(30,120)] public int lodRefreshHz=60;
         [Header("串流选点 · 仅限电脑串流")]
         [Tooltip("左右扳机选射线位置，B / Y 选圆圈，侧握加摇杆微调，X 清除。")]
         public bool pointInteraction=true;
@@ -107,6 +109,7 @@ namespace RoomXR
         // consecutive slices of the same back-to-front order.
         const int QuadsPerBlock=PreviewPolicy.BlockSize;
         double retryBindAt;
+        double nextLodAt;
         internal void ReleaseEditView(){
             // Editor cameras no longer need desktop buffers during the Play
             // transition. The XR pass creates its own material and order.
@@ -119,6 +122,7 @@ namespace RoomXR
         }
         public int FocusCount { get; private set; }
         public int LodUpdates { get; private set; }
+        public int LodDeferred { get; private set; }
 #endif
         public int VisibleCount { get; private set; }
         public string Status { get; private set; }="Waiting for PLY";
@@ -205,7 +209,7 @@ namespace RoomXR
             game?.Dispose();editor?.Dispose();game=editor=null;
 #if UNITY_EDITOR_WIN
             surface?.Dispose();surface=null;ClearPoint();
-            lod?.Dispose();lod=null;FocusCount=LodUpdates=0;
+            lod?.Dispose();lod=null;FocusCount=LodUpdates=LodDeferred=0;nextLodAt=0;
 #endif
             centers?.Dispose();packed?.Dispose();centers=packed=null;
             quadIndices?.Dispose();quadIndices=null;
@@ -386,6 +390,7 @@ namespace RoomXR
                 && ((Vector3)view.last.GetRow(0)-(Vector3)state.GetRow(0)).sqrMagnitude<0.00005f
                 && ((Vector3)view.last.GetColumn(3)-(Vector3)state.GetColumn(3)).sqrMagnitude<0.0001f;
             bool lodChanged=false;
+            bool lodDue=true;
 #if UNITY_EDITOR_WIN
             Vector4 lodState=default;
             if(lod!=null && !scene){
@@ -395,15 +400,25 @@ namespace RoomXR
                 float size=Mathf.Max(Mathf.Max(m.GetColumn(0).magnitude,m.GetColumn(1).magnitude),m.GetColumn(2).magnitude);
                 lodState=new Vector4(pixels*size,focusDegrees,previewOpacity,lodPressure);
                 lodChanged=(view.lastFocus-focusRay).sqrMagnitude>.000075f || view.lastLod!=lodState;
+                lodDue=Time.realtimeSinceStartupAsDouble>=nextLodAt || view.count==0 || view.lastLod==default;
             }
 #endif
-            if(!view.pending && (lodChanged||(!reuse && !state.Equals(view.last))||view.budget!=splatBudget||view.cutoff!=opacityCutoff)){
+            bool viewChanged=!reuse && !state.Equals(view.last);
+            bool needsSort=lodChanged||viewChanged||view.budget!=splatBudget||view.cutoff!=opacityCutoff;
+            // A small eye tremor should not launch a full-map classification on
+            // every 90 Hz frame. Keep the last complete order until the refresh
+            // slot, then classify with the latest gaze and stereo pose.
+            bool budgetChanged=view.budget!=splatBudget || view.cutoff!=opacityCutoff;
+            bool gatedLod=lod!=null && !scene && !lodDue && (lodChanged || viewChanged) && !budgetChanged;
+            if(gatedLod && !view.pending)LodDeferred++;
+            if(!view.pending && needsSort && !gatedLod){
                 float scale=(bins.Length-1)/(2*span);
 #if UNITY_EDITOR_WIN
                 if(lod!=null && !scene){
                     view.job=lod.Schedule(xyz,keys,bins,view.indices,wc,state.GetRow(3),new Vector2((mid+span)*scale,scale),
                         opacityCutoff,splatBudget,focusRay,lodState);
                     view.pending=true;view.lastFocus=focusRay;view.lastLod=lodState;
+                    nextLodAt=Time.realtimeSinceStartupAsDouble+1.0/Mathf.Clamp(lodRefreshHz,30,120);
                     if(view.count==0 || !Application.isPlaying){
                         view.Publish(bins);FocusCount=lod.FocusCount;LodUpdates++;
                     }else JobHandle.ScheduleBatchedJobs();
