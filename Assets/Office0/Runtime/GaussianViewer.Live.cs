@@ -14,6 +14,8 @@ namespace RoomXR
         public bool IsLive {get; private set;}
         public string LiveId {get; private set;}="";
         public int LiveFrame {get; private set;}
+        internal long LiveInputFrame {get; private set;}=-1;
+        internal long LiveInputUs {get; private set;}=-1;
         Camera liveCamera;
         int liveSubmittedAt=-1;
         public int UploadedPoints {get; private set;}
@@ -81,6 +83,7 @@ namespace RoomXR
             fastPreview=lodActive=usesEyeGaze=false;focusRay=Vector3.forward;lodPressure=.35f;
             liveCamera=target;
             LiveId="";LiveFrame=0;
+            LiveInputFrame=LiveInputUs=-1;
             back=new Back();upload=slab;
             Status="Waiting for map";
         }
@@ -178,6 +181,8 @@ namespace RoomXR
             }
             if(LiveId!=data.Session)ClearPoint();
             LiveFrame=data.Revision;LiveId=data.Session;liveSubmittedAt=-1;
+            LiveInputFrame=data.SourceFrame>long.MaxValue?-1:(long)data.SourceFrame;
+            LiveInputUs=data.SourceUs>long.MaxValue?-1:(long)data.SourceUs;
             Status=$"Live / v{LiveFrame} / {data.Count:N0} splats";
             return true;
         }

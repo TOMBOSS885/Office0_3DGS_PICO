@@ -59,11 +59,14 @@ namespace RoomXR
             client?.Dispose();
             client=null;
         }
+        internal long SourceNs { get; private set; }
         public bool TryGetEyeDirection(out Vector3 cameraLocalDirection){
+            SourceNs=0;
             cameraLocalDirection=default;
             if(client==null || !Application.isFocused)return false;
             var sample=client.Read();
             if(sample.state!=UsbGazeClient.Link.Live)return false;
+            SourceNs=sample.sourceNs;
             cameraLocalDirection=new Vector3(sample.x,sample.y,sample.z);
             return true;
         }

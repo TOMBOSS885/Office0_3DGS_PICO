@@ -104,6 +104,8 @@ namespace RoomXR
         [System.NonSerialized] public Vector3 focusRay=Vector3.forward;
         [System.NonSerialized] public float lodPressure=.35f;
         [System.NonSerialized] public bool usesEyeGaze;
+        [System.NonSerialized] internal Vector3 MeasuredEyes;
+        [System.NonSerialized] internal long EyeTimeNs;
         PreviewLod lod;
         // 4096 quads fit a 16-bit index buffer. Shader maps instances to
         // consecutive slices of the same back-to-front order.

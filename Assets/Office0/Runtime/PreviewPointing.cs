@@ -8,6 +8,8 @@ namespace RoomXR
     internal struct PreviewHand
     {
         public bool tracked,trigger,look,clear,grip;
+        public bool primary;
+        public float triggerValue;
         public Pose pose;
         public Vector2 stick;
         // A stick held off-centre when the grip is released must not
@@ -34,7 +36,7 @@ namespace RoomXR
             d.TryGetFeatureValue(CommonUsages.secondaryButton,out bool look);
             d.TryGetFeatureValue(CommonUsages.primaryButton,out bool primary);
             return new PreviewHand{tracked=true,trigger=trigger || analog>(wasPressed ? .35f : .7f),
-                look=look,clear=node==XRNode.LeftHand && primary,stick=stick,grip=Grip(d),
+                look=look,primary=primary,triggerValue=analog,clear=node==XRNode.LeftHand && primary,stick=stick,grip=Grip(d),
                 pose=new Pose(space.TransformPoint(p),space.rotation*q.normalized)};
         }
     }
@@ -67,6 +69,11 @@ namespace RoomXR
         Camera head;
         Transform tracking;
         RoomNavigation navigation;
+        InteractionRecorder experiment;
+        public string ExperimentStatus=>experiment?.Status;
+        public void StopExperiment(){
+            experiment?.Dispose();experiment=null;
+        }
         readonly HandGestureController gestures=new HandGestureController();
         bool useGestures;
         string mapSession;
@@ -89,15 +96,23 @@ namespace RoomXR
             viewer=v;head=camera;tracking=camera.transform.parent;
             navigation=camera.GetComponentInParent<RoomNavigation>();
             useGestures=Application.isPlaying && GestureFallback;
+            if(Application.isPlaying)experiment=InteractionRecorder.Start();
             if(Application.isPlaying)UnityEditor.SessionState.EraseString(SummaryKey);
+        }
+        internal void BeginSimulatedTrial(){
+            if(Application.isPlaying || experiment!=null)throw new System.InvalidOperationException();
+            experiment=new InteractionRecorder("Logs/InteractionChecks",
+                new System.Net.IPEndPoint(System.Net.IPAddress.Loopback,47654),30,true);
         }
         internal bool HandsLoaded=>graphics?.HandsLoaded==true;
         internal bool HasModels=>graphics!=null && graphics.ModelsLoaded;
         internal void Cleanup(){
+            StopExperiment();
             gestures.Reset();
             graphics?.Dispose();graphics=null;
         }
         void ResetInput(){
+            experiment?.Pause();
             gestures.Reset();
             left=right=default;
             wasReady=false;hadEyes=false;
@@ -152,24 +167,26 @@ namespace RoomXR
                 action=gestures.Step(controller,testLeft,testRight,show,eyes,.6f,dt);
             else if(useGestures)
                 action=gestures.Poll(controller,tracking,navigation,show,eyes,dt);
-            Vector3 lPoint=default,rPoint=default;
-            bool lHit=false,rHit;
+            PointerHit leftPoint=default,rightPoint;
             if(gestures.Active){
                 var ray=gestures.Right.Aim;
-                rHit=gestures.Right.Sample.Tracked && Cast(ray,toWorld,out rPoint);
-                graphics.Gestures(gestures,rHit?rPoint:ray.GetPoint(Mathf.Min(3,viewer.pointerReach)),rHit);
+                rightPoint=gestures.Right.Sample.Tracked?Query(ray,toWorld):default;
+                graphics.Gestures(gestures,rightPoint.hit?rightPoint.target:ray.GetPoint(Mathf.Min(3,viewer.pointerReach)),rightPoint.hit);
             }else{
-                lHit=Aim(true,l,left.trim,toWorld,out lPoint);
-                rHit=Aim(false,r,right.trim,toWorld,out rPoint);
+                leftPoint=Aim(true,l,left.trim,toWorld);
+                rightPoint=Aim(false,r,right.trim,toWorld);
             }
+            bool lHit=leftPoint.hit,rHit=rightPoint.hit;
             var gaze=new Ray(head.transform.position,head.transform.TransformDirection(eyes?viewer.focusRay:Vector3.forward));
-            Vector3 center=default;
-            bool gHit=show && Cast(gaze,toWorld,out center);
-            if(!gHit)center=gaze.GetPoint(Mathf.Min(viewer.pointerReach,2f));
+            var gazePoint=show?Query(gaze,toWorld):default;
+            bool gHit=gazePoint.hit;
+            var center=gHit?gazePoint.target:gaze.GetPoint(Mathf.Min(viewer.pointerReach,2f));
             graphics.Gaze(show,eyes,center,gHit);
             if(Application.isPlaying && (leftDown || rightDown || b || y || keyLook || x || keyClear))
                 Debug.Log($"LIVE_BUTTON LT={leftDown} RT={rightDown} B={b} Y={y} space={keyLook} clear={x||keyClear} ready={ready&&wasReady} hitL={lHit} hitR={rHit} hitGaze={gHit}");
-            if(x || keyClear || action==GestureAction.Clear){
+            bool clear=x || keyClear || action==GestureAction.Clear;
+            int previous=records;
+            if(clear){
                 viewer.ClearPoint();
                 Debug.Log(Application.isPlaying?"LIVE_POINT cleared":"TEST_POINT cleared");
             }
@@ -177,9 +194,9 @@ namespace RoomXR
                 // One confirmation per frame. An explicit trigger press
                 // wins over a simultaneous B/Y, even if its own ray misses.
                 if(rightDown || leftDown || action==GestureAction.Ray){
-                    if(action==GestureAction.Ray && rHit)Confirm(rPoint,toWorld,PointSource.RightHandRay,true);
-                    else if(rightDown && rHit)Confirm(rPoint,toWorld,PointSource.RightRay);
-                    else if(leftDown && lHit)Confirm(lPoint,toWorld,PointSource.LeftRay);
+                    if(action==GestureAction.Ray && rHit)Confirm(rightPoint.target,toWorld,PointSource.RightHandRay,true);
+                    else if(rightDown && rHit)Confirm(rightPoint.target,toWorld,PointSource.RightRay);
+                    else if(leftDown && lHit)Confirm(leftPoint.target,toWorld,PointSource.LeftRay);
                     else if(Application.isPlaying)Debug.Log("LIVE_POINT skipped=no-surface");
                 }else if(y || b || keyLook || action==GestureAction.Gaze){
                     // A missing eye sample must never become a head selection.
@@ -187,6 +204,9 @@ namespace RoomXR
                     else if(Application.isPlaying)Debug.Log("LIVE_POINT skipped=unavailable-or-unstable-gaze");
                 }
             }
+            experiment?.Capture(viewer,head.transform,l,r,gestures,action,ready,gazePoint,leftPoint,rightPoint,
+                leftDown || rightDown || b || y || keyLook || action==GestureAction.Ray || action==GestureAction.Gaze,
+                clear,previous!=records?viewer.LastPoint:null);
             hadEyes=eyes;wasReady=ready;
             var last=viewer.LastPoint;
             graphics.Selection(last?.Source,last.HasValue?toWorld.MultiplyPoint3x4(last.Value.ModelPosition):default,
@@ -196,20 +216,21 @@ namespace RoomXR
                 Debug.Log($"LIVE_POINTER ready={ready} source={(eyes?"eyes":show?"head":"none")} center={gHit} left={l.tracked}/{lHit} right={r.tracked}/{rHit} confirmed={records}");
             }
         }
-        bool Cast(Ray ray,Matrix4x4 matrix,out Vector3 hit)=>index.Cast(ray,matrix,
-            Mathf.Max(.06f,head.nearClipPlane),Mathf.Min(viewer.pointerReach,head.farClipPlane),
-            viewer.opacityCutoff,viewer.pickRadius,out hit);
-        bool Aim(bool isLeft,PreviewHand hand,Vector2 trim,Matrix4x4 matrix,out Vector3 point){
-            point=default;
+        PointerHit Query(Ray ray,Matrix4x4 matrix){
+            bool hit=index.Cast(ray,matrix,Mathf.Max(.06f,head.nearClipPlane),
+                Mathf.Min(viewer.pointerReach,head.farClipPlane),viewer.opacityCutoff,viewer.pickRadius,out var point);
+            return new PointerHit(ray,hit,point);
+        }
+        PointerHit Aim(bool isLeft,PreviewHand hand,Vector2 trim,Matrix4x4 matrix){
             if(!hand.tracked){
-                graphics.Hand(isLeft,false,default,default,default,false,false);return false;
+                graphics.Hand(isLeft,false,default,default,default,false,false);return default;
             }
             Quaternion aim=hand.pose.rotation*Quaternion.Euler(viewer.pointerEuler)*Quaternion.Euler(-trim.y,trim.x,0);
             Vector3 direction=aim*Vector3.forward;
             var ray=new Ray(hand.pose.position+direction*.065f,direction);
-            bool hit=Cast(ray,matrix,out point);
-            graphics.Hand(isLeft,true,hand.pose,ray,hit?point:ray.GetPoint(Mathf.Min(3,viewer.pointerReach)),hit,hand.grip);
-            return hit;
+            var point=Query(ray,matrix);
+            graphics.Hand(isLeft,true,hand.pose,ray,point.hit?point.target:ray.GetPoint(Mathf.Min(3,viewer.pointerReach)),point.hit,hand.grip);
+            return point;
         }
         void Confirm(Vector3 point,Matrix4x4 matrix,PointSource source,bool byGesture=false){
             var result=new ScenePoint(point,matrix.inverse.MultiplyPoint3x4(point),source,cloud.name,

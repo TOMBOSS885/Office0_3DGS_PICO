@@ -71,14 +71,15 @@ static class UsbGazeMenu
                 }
                 else EditorGUILayout.HelpBox(viewer.usbEyes?viewer.usbEyes.Status:"等待初始化",MessageType.Info);
             }
+            ExperimentPanel.Draw(viewer);
             if(!viewer.pointInteraction)
                 EditorGUILayout.HelpBox("已关闭选点，请勾选 Point Interaction。",MessageType.Warning);
             else{
                 EditorGUILayout.LabelField("扳机选射线  ·  B / Y 选圆圈  ·  X 清除  ·  A 复位",EditorStyles.miniLabel);
                 EditorGUILayout.LabelField("绿外圈表示选中，内圈指示来源  ·  眼动青 / 左蓝 / 右粉 / 头向橙",EditorStyles.wordWrappedMiniLabel);
                 if(PreviewPointing.GestureFallback){
-                    EditorGUILayout.LabelField("两只手柄均未跟踪时，先张开手。食指捏合后松开，右手选射线，左手选圆圈。双手捏住 0.45 秒清除。",EditorStyles.wordWrappedMiniLabel);
-                    EditorGUILayout.LabelField("中指长捏，右手前进、左手后退。松开停止。可在 XR Origin 的 Allow Hand Movement 关闭。",EditorStyles.wordWrappedMiniLabel);
+                    EditorGUILayout.HelpBox("放下两只手柄，先张开手。\n右手拇指 + 食指　捏住锁定射线，松开选点\n左手拇指 + 食指　松开时选注视圈\n双手同时捏食指　保持 0.45 秒清除\n拇指 + 中指长捏　右手前进，左手后退，松开停止",MessageType.None);
+                    EditorGUILayout.LabelField("XR Origin 的 Allow Hand Movement 可关闭手势移动，Pinch Hold Seconds 调整等待时间。",EditorStyles.wordWrappedMiniLabel);
                     if(viewer.previewPass && Camera.main && Camera.main.TryGetComponent<PreviewPointing>(out var pointer))
                         EditorGUILayout.LabelField("手势",pointer.GestureStatus);
                 }

@@ -326,6 +326,8 @@ internal static class PreviewMonitor
             string buttons="";
             foreach(string k in new[]{"LT","RT","B","Y","space","clear"})if(Value(line,k)=="True")buttons+=k+" ";
             Write("EVENT","[按键] "+buttons+(Value(line,"ready")=="True"?"":"   正在准备表面索引"));
+        }else if(line.StartsWith("LIVE_EXPERIMENT ")){
+            Write("EVENT","[实验] "+line.Substring(16));
         }else if(line.StartsWith("LIVE_GESTURE action=")){
             string action=Value(line,"action");
             string label=action switch {

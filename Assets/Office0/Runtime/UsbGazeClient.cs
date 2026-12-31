@@ -18,6 +18,7 @@ namespace RoomXR
         internal struct Snapshot {
             public Link state;
             public float x,y,z;
+            public long sourceNs;
             public int received,valid,untracked,invalidDirection;
             public double ageMs;
         }
@@ -67,6 +68,7 @@ namespace RoomXR
                 bool ok=tracked && norm>.25f && norm<2.25f && z>0 && z*z>.0625f*norm;
                 lock(gate){
                     latest.received++;
+                    latest.sourceNs=ns;
                     lastReceipt=now;excess=offset-leastOffset;
                     latest.state=ok?Link.Live:Link.Invalid;
                     if(!ok){

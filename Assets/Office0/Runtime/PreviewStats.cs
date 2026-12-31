@@ -147,6 +147,8 @@ namespace RoomXR
         }
         void UpdateDetail(float ms){
             bool gaze=TryGaze(out var ray);
+            viewer.MeasuredEyes=gaze?ray:default;
+            viewer.EyeTimeNs=gaze && viewer.usbEyes?viewer.usbEyes.SourceNs:0;
             // Filter only the detail region. Never delay or rotate the XR camera.
             viewer.focusRay=gaze && viewer.usesEyeGaze
                 ? Vector3.Slerp(viewer.focusRay,ray,1f-Mathf.Exp(-ms*.055f)) : ray;
