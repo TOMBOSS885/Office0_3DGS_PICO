@@ -122,3 +122,7 @@ InitTestScene*.unity*
 *.jks
 *.apk
 *.aab
+
+# Python runtime and test caches
+__pycache__/
+*.py[cod]

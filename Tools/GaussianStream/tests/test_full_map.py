@@ -3,13 +3,13 @@ import unittest
 import numpy as np
 
 if __package__:
-    from .frame_source import IDENTITY
-    from .full_map import FullMapPublisher
-    from .gaussian_stream import MapState, Tag, pack_gaussians, Kind
+    from app.frame_source import IDENTITY
+    from app.full_map import FullMapPublisher
+    from app.gaussian_stream import MapState, Tag, pack_gaussians, Kind
 else:
-    from frame_source import IDENTITY
-    from full_map import FullMapPublisher
-    from gaussian_stream import MapState, Tag, pack_gaussians, Kind
+    from app.frame_source import IDENTITY
+    from app.full_map import FullMapPublisher
+    from app.gaussian_stream import MapState, Tag, pack_gaussians, Kind
 
 
 class FullMapTests(unittest.TestCase):

@@ -8,11 +8,11 @@ from unittest.mock import Mock, call, patch
 import numpy as np
 
 if __package__:
-    from . import realsense_source as source
-    from .frame_source import Calibration, RgbdInput
+    from app import realsense_source as source
+    from app.frame_source import Calibration, RgbdInput
 else:
-    import realsense_source as source
-    from frame_source import Calibration, RgbdInput
+    from app import realsense_source as source
+    from app.frame_source import Calibration, RgbdInput
 
 
 def frames(color_ms, depth_ms=None, domain="hardware_clock"):

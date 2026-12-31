@@ -7,9 +7,9 @@ import unittest
 import numpy as np
 
 if __package__:
-    from .odometry import RgbdOdometry
+    from app.odometry import RgbdOdometry
 else:
-    from odometry import RgbdOdometry
+    from app.odometry import RgbdOdometry
 
 try:
     import cv2 as cv

@@ -15,23 +15,23 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 if __package__:
-    from . import camera_relay
-    from . import map_server
-    from .camera_relay import RemoteCamera, relay_server
-    from .frame_source import Calibration, ReplicaSource, IDENTITY
-    from .gaussian_stream import MapState, StreamServer, Kind
-    from .map_server import MappingPipeline
-    from .rgbd_stream import RgbdFrame, RgbdServer, read_frame
-    from .test_gaussian_stream import connect, receive
+    from app import camera_relay
+    from app import map_server
+    from app.camera_relay import RemoteCamera, relay_server
+    from app.frame_source import Calibration, ReplicaSource, IDENTITY
+    from app.gaussian_stream import MapState, StreamServer, Kind
+    from app.map_server import MappingPipeline
+    from app.rgbd_stream import RgbdFrame, RgbdServer, read_frame
+    from tests.test_gaussian_stream import connect, receive
 else:
-    import camera_relay
-    import map_server
-    from camera_relay import RemoteCamera, relay_server
-    from frame_source import Calibration, ReplicaSource, IDENTITY
-    from gaussian_stream import MapState, StreamServer, Kind
-    from map_server import MappingPipeline
-    from rgbd_stream import RgbdFrame, RgbdServer, read_frame
-    from test_gaussian_stream import connect, receive
+    from app import camera_relay
+    from app import map_server
+    from app.camera_relay import RemoteCamera, relay_server
+    from app.frame_source import Calibration, ReplicaSource, IDENTITY
+    from app.gaussian_stream import MapState, StreamServer, Kind
+    from app.map_server import MappingPipeline
+    from app.rgbd_stream import RgbdFrame, RgbdServer, read_frame
+    from tests.test_gaussian_stream import connect, receive
 
 
 class PipelineTests(unittest.TestCase):

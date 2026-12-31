@@ -9,10 +9,10 @@ import weakref
 import numpy as np
 
 if __package__:
-    from . import gaussian_fusion as fusion, gaussian_stream as gs
+    from app import gaussian_fusion as fusion, gaussian_stream as gs
 else:
-    import gaussian_fusion as fusion
-    import gaussian_stream as gs
+    from app import gaussian_fusion as fusion
+    from app import gaussian_stream as gs
 
 
 def frame(shape=(3, 3), depth=1000, color=(255, 0, 37)):

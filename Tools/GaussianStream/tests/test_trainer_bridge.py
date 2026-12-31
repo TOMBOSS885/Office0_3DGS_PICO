@@ -11,19 +11,19 @@ import numpy as np
 from PIL import Image
 
 if __package__:
-    from .frame_source import Calibration, ReplicaSource, RgbdInput, IDENTITY
-    from .gaussian_stream import MapState, StreamServer, Kind, Tag, Block, pack_gaussians, pack_covariance
-    from .rgbd_stream import RgbdServer, read_frame
-    from .test_gaussian_stream import connect, receive
-    from .trainer_bridge import TrainerBridge
-    from .gpsslam_adapter import live_map_bytes, unpack_live_map, LIVE_MAP_LAYOUT
+    from app.frame_source import Calibration, ReplicaSource, RgbdInput, IDENTITY
+    from app.gaussian_stream import MapState, StreamServer, Kind, Tag, Block, pack_gaussians, pack_covariance
+    from app.rgbd_stream import RgbdServer, read_frame
+    from tests.test_gaussian_stream import connect, receive
+    from app.trainer_bridge import TrainerBridge
+    from app.gpsslam_adapter import live_map_bytes, unpack_live_map, LIVE_MAP_LAYOUT
 else:
-    from frame_source import Calibration, ReplicaSource, RgbdInput, IDENTITY
-    from gaussian_stream import MapState, StreamServer, Kind, Tag, Block, pack_gaussians, pack_covariance
-    from rgbd_stream import RgbdServer, read_frame
-    from test_gaussian_stream import connect, receive
-    from trainer_bridge import TrainerBridge
-    from gpsslam_adapter import live_map_bytes, unpack_live_map, LIVE_MAP_LAYOUT
+    from app.frame_source import Calibration, ReplicaSource, RgbdInput, IDENTITY
+    from app.gaussian_stream import MapState, StreamServer, Kind, Tag, Block, pack_gaussians, pack_covariance
+    from app.rgbd_stream import RgbdServer, read_frame
+    from tests.test_gaussian_stream import connect, receive
+    from app.trainer_bridge import TrainerBridge
+    from app.gpsslam_adapter import live_map_bytes, unpack_live_map, LIVE_MAP_LAYOUT
 
 
 class TrainerTests(unittest.TestCase):

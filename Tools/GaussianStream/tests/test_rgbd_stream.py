@@ -13,9 +13,9 @@ import numpy as np
 from PIL import Image
 
 if __package__:
-    from . import rgbd_stream as video
+    from app import rgbd_stream as video
 else:
-    import rgbd_stream as video
+    from app import rgbd_stream as video
 
 
 

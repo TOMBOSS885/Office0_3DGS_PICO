@@ -11,11 +11,11 @@ import numpy as np
 from PIL import Image
 
 if __package__:
-    from . import rgbd_preview as preview
-    from .rgbd_stream import RgbdFrame, RgbdServer
+    from app import rgbd_preview as preview
+    from app.rgbd_stream import RgbdFrame, RgbdServer
 else:
-    import rgbd_preview as preview
-    from rgbd_stream import RgbdFrame, RgbdServer
+    from app import rgbd_preview as preview
+    from app.rgbd_stream import RgbdFrame, RgbdServer
 
 
 def pair(depth=2100):

@@ -12,9 +12,9 @@ from unittest.mock import patch
 import numpy as np
 
 if __package__:
-    from . import gaussian_stream as gs
+    from app import gaussian_stream as gs
 else:
-    import gaussian_stream as gs
+    from app import gaussian_stream as gs
 
 
 POSE = gs.Pose((1, 2, 3), (0, 0, 1), (0, 1, 0), (4, 5, 6), (0, -0.5, 1))

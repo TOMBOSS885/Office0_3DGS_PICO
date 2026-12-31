@@ -37,7 +37,7 @@
 
 **操作与日志**　实时模式在 Play 后看 Game。按 **P** 冻结或恢复地图显示，接收继续。末图可继续浏览，停止播放后切换输入。静态和实时各自显示上限、实际点数和可见数。实时的「收发日志」打开本轮 `Logs/GaussianStreams`。外部服务器日志在建图电脑上。
 
-**接入自己的建图器**　[只看接口和示例](Docs/GaussianStream.md#更换建图算法)。用 [TrainerBridge](Tools/GaussianStream/trainer_bridge.py) 的 `on_input` 交相机帧，再用 `publish` 交整图或 `publish_blocks` 交变化块。可传原始尺度与旋转，或直接传米制协方差。Unity 配置和渲染逻辑通用。用 `py -3.12 -B Tools/GaussianStream/package_server.py` 生成 `Builds/GaussianStream-Server.zip`。
+**接入自己的建图器**　[只看接口和示例](Docs/GaussianStream.md#更换建图算法)。用 [TrainerBridge](Tools/GaussianStream/app/trainer_bridge.py) 的 `on_input` 交相机帧，再用 `publish` 交整图或 `publish_blocks` 交变化块。可传原始尺度与旋转，或直接传米制协方差。Unity 配置和渲染逻辑通用。用 `py -3.12 -B Tools/GaussianStream/package_server.py` 生成 `Builds/GaussianStream-Server.zip`。
 
 ## 静态 PLY 一键设置出生点
 

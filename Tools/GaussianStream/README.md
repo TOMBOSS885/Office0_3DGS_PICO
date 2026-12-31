@@ -2,9 +2,16 @@
 
 解压后在本目录操作。版本见 `VERSION.txt`，包内说明见 GaussianStream.md，源码仓库说明见 Docs/GaussianStream.md。默认轻量级模式无需 Unity、Studio、GPU 或 PLY。选择 `--mapper gpsslam` 才需要另装原生训练器和 GPU 运行库。使用可信内网或 VPN，协议没有内置身份验证和加密。示例 IP 均需换成本机实际专网地址。
 
+## 目录结构
+
+- `app/` 保存建图服务、相机适配、协议和算法适配代码
+- `tests/` 保存 Python 回归和 `tests/csharp/` 下的 C# 协议测试源
+- 根目录的 `map_server.py`、`camera_relay.py` 和 `rgbd_preview.py` 是稳定启动入口，它们转发到 `app/`
+- `package_server.py` 生成部署包，`Test-StaticLimit.ps1` 保留为兼容入口
+
 ## 已有建图算法
 
-直接用 `trainer_bridge.TrainerBridge`。采集时 `on_input(step, frame)`，优化后 `publish(step, centers, packed)` 或 `publish_blocks(step, blocks)`。用 `pack_gaussians` 接原始训练参数，`pack_covariance` 接已激活透明度与米制协方差。GPS-SLAM 的特殊二进制格式单独放在 `gpsslam_adapter.py`。只用通用发布接口需要 NumPy 和 Pillow。下面的安装与启动命令用于自带 CPU 建图示例。
+直接用 `app.trainer_bridge.TrainerBridge`。采集时 `on_input(step, frame)`，优化后 `publish(step, centers, packed)` 或 `publish_blocks(step, blocks)`。用 `app.gaussian_stream.pack_gaussians` 接原始训练参数，`app.gaussian_stream.pack_covariance` 接已激活透明度与米制协方差。GPS-SLAM 的特殊二进制格式放在 `app/gpsslam_adapter.py`。只用通用发布接口需要 NumPy 和 Pillow。下面的安装与启动命令用于自带 CPU 建图示例。
 
 ## Windows 建图机
 

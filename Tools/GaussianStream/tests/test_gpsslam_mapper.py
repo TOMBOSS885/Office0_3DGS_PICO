@@ -15,15 +15,15 @@ import numpy as np
 from PIL import Image
 
 if __package__:
-    from . import gpsslam_mapper as gps, gpsslam_runtime as runtime, map_server
-    from .frame_source import Calibration, IDENTITY, RgbdInput
-    from .gaussian_stream import Kind, MapState
-    from .test_gaussian_stream import receive
+    from app import gpsslam_mapper as gps, gpsslam_runtime as runtime, map_server
+    from app.frame_source import Calibration, IDENTITY, RgbdInput
+    from app.gaussian_stream import Kind, MapState
+    from tests.test_gaussian_stream import receive
 else:
-    import gpsslam_mapper as gps, gpsslam_runtime as runtime, map_server
-    from frame_source import Calibration, IDENTITY, RgbdInput
-    from gaussian_stream import Kind, MapState
-    from test_gaussian_stream import receive
+    from app import gpsslam_mapper as gps, gpsslam_runtime as runtime, map_server
+    from app.frame_source import Calibration, IDENTITY, RgbdInput
+    from app.gaussian_stream import Kind, MapState
+    from tests.test_gaussian_stream import receive
 
 
 def photo(i):

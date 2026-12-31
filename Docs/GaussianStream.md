@@ -360,7 +360,7 @@ Unity 的 **3DGS → 验证本机收发与渲染（不启动头显）** 会用�
 
 **USB 验证**　选择 **3DGS → 验证 RealSense 收发与渲染（不保存画面）**。关闭其他占用相机的预览程序，保持相机稳定，约 48 帧自动结束。此入口只在内存做 GPU 回读。中心深度可能为洞，所以会报告中心射线命中状态。静态输入会在隔离场景内恢复。
 
-**外部 TCP 验证**　从独立服务端发一段带可用位姿和有效深度的有限 GSP2 序列，例如上面的中继命令加 `--frames 48`。指定建图机的位置时用进程环境变量 `ROOMXR_CHECK_HOST`、`ROOMXR_CHECK_PORT`、`ROOMXR_CHECK_VIDEO_PORT`，默认本机 47652 和 47653。对已关闭且可单独测试的工程副本，用 Unity 编辑器 `-batchmode -force-d3d11 -executeMethod RoomXR.StreamRenderCheck.RunTcp`，不要加 `-quit` 或 `-nographics`。Unity 需实际从显卡回读像素。需要工程副本含 `Tools/GaussianStream/rgbd_preview.py` 与 `rgbd_stream.py` 和可用的 Python 3.12、NumPy、Pillow、Tk。测试要求至少绘制两版，末图源帧和最后预览帧一致。若跟踪丢失、地图末版没有变化或试播晚于服务端完成，可能不满足这一验收条件。正式连接仍可以浏览最后一个有效地图。
+**外部 TCP 验证**　从独立服务端发一段带可用位姿和有效深度的有限 GSP2 序列，例如上面的中继命令加 `--frames 48`。指定建图机的位置时用进程环境变量 `ROOMXR_CHECK_HOST`、`ROOMXR_CHECK_PORT`、`ROOMXR_CHECK_VIDEO_PORT`，默认本机 47652 和 47653。对已关闭且可单独测试的工程副本，用 Unity 编辑器 `-batchmode -force-d3d11 -executeMethod RoomXR.StreamRenderCheck.RunTcp`，不要加 `-quit` 或 `-nographics`。Unity 需实际从显卡回读像素。需要工程副本含根目录 `rgbd_preview.py` 入口、`app/rgbd_stream.py` 和可用的 Python 3.12、NumPy、Pillow、Tk。测试要求至少绘制两版，末图源帧和最后预览帧一致。若跟踪丢失、地图末版没有变化或试播晚于服务端完成，可能不满足这一验收条件。正式连接仍可以浏览最后一个有效地图。
 
 **GPS-SLAM 短测**　安装 GPU 依赖后运行 `./Tools/Test-OfficeLoopback.ps1 -GpsSlam`，它启动 38 帧训练并用 C# 核对接收和双缓冲内容，不开 Unity。Unity 的 **3DGS → GPS-SLAM 验证** 中分别选择 Office0 或 RealSense，运行 48 帧的独立场景 GPU 验证。两项逐个运行，避免与其他训练任务争抢资源。隔离测试在提交余量降至 10 GiB 以下时自动中断，测试时建议在打开 Unity 前预留约 16 GiB 以上。
 

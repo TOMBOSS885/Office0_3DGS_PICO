@@ -14,10 +14,10 @@ import time
 
 import numpy as np
 
-from frame_source import Calibration, ReplicaSource
-from gaussian_fusion import GaussianFusion
-from gaussian_stream import Kind, MapState, StreamServer
-from test_gaussian_stream import connect, receive
+from app.frame_source import Calibration, ReplicaSource
+from app.gaussian_fusion import GaussianFusion
+from app.gaussian_stream import Kind, MapState, StreamServer
+from tests.test_gaussian_stream import connect, receive
 
 
 class PacedReader:
