@@ -167,9 +167,15 @@ namespace RoomXR
                     }
                 }
                 if (!session.Finished) return;
+                if (!session.VideoClosed)
+                {
+                    if (videoDeadline == 0) videoDeadline = now + 5;
+                    if (now < videoDeadline) return;
+                    throw new InvalidDataException($"RGB-D preview did not close at the end of the session. {session.CameraStatus}");
+                }
                 if (session.LastVideoFrame < 0 || (ulong)session.LastVideoFrame != session.AppliedSourceFrame)
                 {
-                    if (videoDeadline == 0) videoDeadline = now + 3;
+                    if (videoDeadline == 0) videoDeadline = now + 1;
                     if (now < videoDeadline) return;
                     throw new InvalidDataException($"RGB-D frame {session.LastVideoFrame} differs from map source {session.AppliedSourceFrame}. {session.CameraStatus}");
                 }

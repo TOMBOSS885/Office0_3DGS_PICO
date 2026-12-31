@@ -41,6 +41,7 @@ namespace RoomXR
         public int DrawnVersion { get; private set; }
         internal int LastVideoFrame => preview?.LastShown ?? -1;
         internal ulong AppliedSourceFrame { get; private set; } = ulong.MaxValue;
+        internal bool VideoClosed => preview == null || preview.Closed;
         public bool Paused { get; private set; }
         public bool Finished { get; private set; }
         public string Error { get; private set; }

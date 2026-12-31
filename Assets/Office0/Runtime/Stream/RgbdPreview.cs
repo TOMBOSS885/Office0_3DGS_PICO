@@ -18,11 +18,13 @@ namespace RoomXR
         string startedFor;
         volatile string state;
         volatile int lastShown = -1;
+        volatile bool closed;
         bool attempted, complete;
         double nextPoll;
 
         public string Status => state;
         internal int LastShown => lastShown;
+        internal bool Closed => closed;
 
         public RgbdPreview(LiveGaussianSource input, string root, StreamLog log)
         {
@@ -64,6 +66,7 @@ namespace RoomXR
                 Close();
                 startedFor = session;
                 lastShown = -1;
+                closed = false;
                 attempted = false;
             }
             if (attempted && GaussianProtocol.NowMs >= nextPoll)
@@ -108,6 +111,15 @@ namespace RoomXR
             {
                 int end = line.IndexOf(' ', 9);
                 if (end > 9 && int.TryParse(line.AsSpan(9, end-9), out int frameId)) lastShown = frameId;
+            }
+            if (line.StartsWith("CLOSED ", StringComparison.Ordinal))
+            {
+                foreach (var field in line.Split(' '))
+                {
+                    if (!field.StartsWith("last=", StringComparison.Ordinal)) continue;
+                    if (int.TryParse(field.Substring(5), out var finalFrame)) lastShown = finalFrame;
+                }
+                closed = true;
             }
             if (line.StartsWith("STATE ", StringComparison.Ordinal)) state = line.Substring(6);
             else if (line.StartsWith("WAIT ", StringComparison.Ordinal)) state = line.Substring(5);
