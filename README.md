@@ -2,6 +2,8 @@
 
 用 Unity 6000.3.24f1 打开根目录 **Office0_3DGS_PICO**。要在 PICO 4 Pro 里看 map.ply，请打开 [Map 场景](Assets/Scenes/Map.unity)，在 Gaussian Scene 上勾选 **Static Gaussian Source** 并选好模型，连接头显后点击 Unity 顶部 **▶ Play**。此场景包含室内出生点和地图朝向。另一份 [GaussianRoom 场景](Assets/Scenes/GaussianRoom.unity) 原本为 Office 0 标定，换上其他模型时会自动完整取景，可能离房间很远。
 
+系统总流程、RGB-D 输入、建图算法、GSP2/GSV1 传输、Unity 接收、PICO 电脑串流、动态 LOD、注视点渲染、眼动选点、日志和验证边界见 [系统总览与注视点渲染](Docs/系统总览与注视点渲染.md)。
+
 只用键鼠时，实时组件点击 **电脑演示 · 不启动头显**，静态组件可用独立的限时试播按钮。两者都无需更改 XR 初始化设置。桌面模式在 Game 视图内拖动鼠标转头，WASD 移动，Q / E 升降，Shift 加速，滚轮前后移动，F 完整取景，R 复位，H 隐藏提示。
 
 ## 两个独立的地图输入组件
