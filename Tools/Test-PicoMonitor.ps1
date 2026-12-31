@@ -42,6 +42,8 @@ foreach ($desktop in @($true,$false)) {
         else {
             Add-RoomMessage $panel '[XR] 双目' Green '10:00:03'
             Add-RoomMessage $panel '[跟踪] 手柄' Green '10:00:03'
+            Add-RoomMessage $panel '[手势] 双手跟踪' Green '10:00:03'
+            Assert-RoomMonitor ($panel.Values['手势'].Value -eq '双手跟踪') 'hand tracking state'
             Add-RoomMessage $panel '[输入焦点] Game 接收输入' Green '10:00:03'
             Add-RoomMessage $panel '[主机渲染] 87 FPS' White '10:00:03'
         }
@@ -54,6 +56,10 @@ foreach ($desktop in @($true,$false)) {
         if (!$live) { Assert-RoomMonitor ($screen -match '测试模型' -and $screen -notmatch '地图|原始画面|等待|视频|TCP') 'static, no invented source' }
         $narrow=@(Get-RoomRows $panel 50 17)
         Assert-RoomMonitor (($narrow.Text -join '|') -match '327,508.+1,000,000.+126,000') 'narrow, visible count retained'
+        if (!$desktop) {
+            Add-RoomMessage $panel '[手势] 双手清除' Cyan '10:00:04'
+            Assert-RoomMonitor ($panel.Events.Count -eq 1 -and $panel.Values['手势'].Value -eq '双手跟踪') 'gesture event keeps hand status'
+        }
     }
 }
 Write-Output 'PASS static/live x desktop/headset, Chinese mode, optional sources and narrow counts'

@@ -82,7 +82,7 @@ function New-RoomView([bool]$Desktop) {
         Target=$target; Panel=$false; NextPaint=0; Dirty=$true; LastRows=@()
         Values=@{}; Pending=@{}; Events=[Collections.Generic.Queue[object]]::new()
         Order=@('模式','静态模型','模型','高斯','地图','地图状态','地图发送','地图接收','绘制','原始画面',
-                '电脑渲染','主机渲染','内存','XR','输入焦点','跟踪','USB 眼动','头显视频','头显双路',
+                '电脑渲染','主机渲染','内存','XR','输入焦点','跟踪','手势','USB 眼动','头显视频','头显双路',
                 '3DGS','USB','电脑进程','交互','表面索引','发送接口','右摇杆','眼动数据','细节','主机')
     }
 }

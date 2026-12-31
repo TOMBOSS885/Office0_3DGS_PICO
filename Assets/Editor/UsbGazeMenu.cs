@@ -41,6 +41,9 @@ static class UsbGazeMenu
                     UsbGazeSource.Enabled=usb=mode==1;
                     UpdateMenus();
                 }
+                bool fallback=PreviewPointing.GestureFallback;
+                if(EditorGUILayout.ToggleLeft("无手柄时自动启用手势",fallback)!=fallback)
+                    PreviewPointing.GestureFallback=!fallback;
             }
             using(new EditorGUILayout.HorizontalScope()){
                 using(new EditorGUI.DisabledScope(EditorApplication.isPlayingOrWillChangePlaymode)){
@@ -73,14 +76,20 @@ static class UsbGazeMenu
             else{
                 EditorGUILayout.LabelField("扳机选射线  ·  B / Y 选圆圈  ·  X 清除  ·  A 复位",EditorStyles.miniLabel);
                 EditorGUILayout.LabelField("绿外圈表示选中，内圈指示来源  ·  眼动青 / 左蓝 / 右粉 / 头向橙",EditorStyles.wordWrappedMiniLabel);
+                if(PreviewPointing.GestureFallback){
+                    EditorGUILayout.LabelField("两只手柄均未跟踪时，先张开手。食指捏合后松开，右手选射线，左手选圆圈。双手捏住 0.45 秒清除。",EditorStyles.wordWrappedMiniLabel);
+                    EditorGUILayout.LabelField("中指长捏，右手前进、左手后退。松开停止。可在 XR Origin 的 Allow Hand Movement 关闭。",EditorStyles.wordWrappedMiniLabel);
+                    if(viewer.previewPass && Camera.main && Camera.main.TryGetComponent<PreviewPointing>(out var pointer))
+                        EditorGUILayout.LabelField("手势",pointer.GestureStatus);
+                }
             }
             string summary=PreviewPointing.LastSummary;
             if(!string.IsNullOrEmpty(summary))
-                EditorGUILayout.LabelField((viewer.previewPass?"本轮":"上次")+"确认  ·  "+summary,EditorStyles.miniLabel);
+                EditorGUILayout.LabelField((viewer.previewPass?"本轮":"上次")+"确认  ·  "+summary,EditorStyles.wordWrappedMiniLabel);
             if(usb && viewer.previewPass && viewer.requireTrackedEyes && !viewer.usesEyeGaze)
                 EditorGUILayout.HelpBox("未收到有效视线。扳机可用，B / Y 不会自动改用头向。",MessageType.Warning);
             if(viewer.previewPass && viewer.LastPoint is ScenePoint p){
-                EditorGUILayout.LabelField("最近确认 · "+p.Source,p.WorldPosition.ToString("F3"));
+                EditorGUILayout.LabelField("最近确认 · "+p.Source+(p.ByGesture?"（手势）":""),p.WorldPosition.ToString("F3"));
                 EditorGUILayout.LabelField(viewer.IsLive?"地图坐标":"原始 PLY",p.ModelPosition.ToString("F3"));
             }
             if(viewer.previewPass)EditorGUILayout.LabelField("发送接口",viewer.pointReceiver?"已绑定本地接收组件":"未绑定接收组件");

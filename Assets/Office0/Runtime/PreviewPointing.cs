@@ -66,24 +66,38 @@ namespace RoomXR
         GaussianViewer viewer;
         Camera head;
         Transform tracking;
+        RoomNavigation navigation;
+        readonly HandGestureController gestures=new HandGestureController();
+        bool useGestures;
+        string mapSession;
+        public static bool GestureFallback {
+            get=>UnityEditor.EditorPrefs.GetBool("RoomXR.HandFallback."+Application.dataPath,true);
+            set=>UnityEditor.EditorPrefs.SetBool("RoomXR.HandFallback."+Application.dataPath,value);
+        }
+        public bool UsingHands=>gestures.Active;
+        public string GestureStatus=>useGestures?gestures.Status:"已关闭";
         PreviewPointVisuals graphics;
         Buttons left,right;
         GaussianSurfaceIndex index;
         float selectedAt,reportAt;
         bool wasReady,hadEyes;
         GaussianCloud cloud;
-        int records,eyePicks,leftPicks,rightPicks,headPicks;
+        int records,eyePicks,leftPicks,rightPicks,headPicks,gesturePicks;
         const string SummaryKey="RoomXR.LastPointingSummary";
         public static string LastSummary=>UnityEditor.SessionState.GetString(SummaryKey,"");
         public void Initialize(GaussianViewer v,Camera camera){
             viewer=v;head=camera;tracking=camera.transform.parent;
+            navigation=camera.GetComponentInParent<RoomNavigation>();
+            useGestures=Application.isPlaying && GestureFallback;
             if(Application.isPlaying)UnityEditor.SessionState.EraseString(SummaryKey);
         }
         internal bool HasModels=>graphics!=null && graphics.ModelsLoaded;
         internal void Cleanup(){
+            gestures.Reset();
             graphics?.Dispose();graphics=null;
         }
         void ResetInput(){
+            gestures.Reset();
             left=right=default;
             wasReady=false;hadEyes=false;
             graphics?.Visible(false);
@@ -110,13 +124,14 @@ namespace RoomXR
             Step(l,r,!l.tracked && !r.tracked && keyboard!=null && keyboard.spaceKey.wasPressedThisFrame,
                 keyboard!=null && keyboard.backspaceKey.wasPressedThisFrame,Time.unscaledDeltaTime);
         }
-        internal void Step(PreviewHand l,PreviewHand r,bool keyLook,bool keyClear,float dt){
+        internal void Step(PreviewHand l,PreviewHand r,bool keyLook,bool keyClear,float dt,
+            GestureHand testLeft=default,GestureHand testRight=default){
             var surface=viewer.GetSurface();
-            if(surface!=index || cloud!=viewer.cloud){
-                if(!viewer.IsLive || cloud!=viewer.cloud){
+            if(surface!=index || cloud!=viewer.cloud || mapSession!=viewer.LiveId){
+                if(!viewer.IsLive || cloud!=viewer.cloud || mapSession!=viewer.LiveId){
                     ResetInput();viewer.ClearPoint();
                 }
-                index=surface;cloud=viewer.cloud;
+                index=surface;cloud=viewer.cloud;mapSession=viewer.LiveId;
             }
             if(surface==null){ResetInput();return;}
             bool ready=surface.Ready;
@@ -128,10 +143,24 @@ namespace RoomXR
             Matrix4x4 toWorld=viewer.CloudToWorld;
             bool leftDown=left.Poll(l,dt,out bool y,out bool x);
             bool rightDown=right.Poll(r,dt,out bool b,out _);
-            bool lHit=Aim(true,l,left.trim,toWorld,out var lPoint);
-            bool rHit=Aim(false,r,right.trim,toWorld,out var rPoint);
             bool eyes=viewer.usesEyeGaze;
             bool show=eyes || (viewer.allowHeadPointer && !viewer.requireTrackedEyes);
+            bool controller=l.tracked || r.tracked;
+            GestureAction action=GestureAction.None;
+            if(!Application.isPlaying)
+                action=gestures.Step(controller,testLeft,testRight,show,eyes,.6f,dt);
+            else if(useGestures)
+                action=gestures.Poll(controller,tracking,navigation,show,eyes,dt);
+            Vector3 lPoint=default,rPoint=default;
+            bool lHit=false,rHit;
+            if(gestures.Active){
+                var ray=gestures.Right.Aim;
+                rHit=gestures.Right.Sample.Tracked && Cast(ray,toWorld,out rPoint);
+                graphics.Gestures(gestures,rHit?rPoint:ray.GetPoint(Mathf.Min(3,viewer.pointerReach)),rHit);
+            }else{
+                lHit=Aim(true,l,left.trim,toWorld,out lPoint);
+                rHit=Aim(false,r,right.trim,toWorld,out rPoint);
+            }
             var gaze=new Ray(head.transform.position,head.transform.TransformDirection(eyes?viewer.focusRay:Vector3.forward));
             Vector3 center=default;
             bool gHit=show && Cast(gaze,toWorld,out center);
@@ -139,20 +168,21 @@ namespace RoomXR
             graphics.Gaze(show,eyes,center,gHit);
             if(Application.isPlaying && (leftDown || rightDown || b || y || keyLook || x || keyClear))
                 Debug.Log($"LIVE_BUTTON LT={leftDown} RT={rightDown} B={b} Y={y} space={keyLook} clear={x||keyClear} ready={ready&&wasReady} hitL={lHit} hitR={rHit} hitGaze={gHit}");
-            if(x || keyClear){
+            if(x || keyClear || action==GestureAction.Clear){
                 viewer.ClearPoint();
                 Debug.Log(Application.isPlaying?"LIVE_POINT cleared":"TEST_POINT cleared");
             }
             else if(ready && wasReady){
                 // One confirmation per frame. An explicit trigger press
                 // wins over a simultaneous B/Y, even if its own ray misses.
-                if(rightDown || leftDown){
-                    if(rightDown && rHit)Confirm(rPoint,toWorld,PointSource.RightRay);
+                if(rightDown || leftDown || action==GestureAction.Ray){
+                    if(action==GestureAction.Ray && rHit)Confirm(rPoint,toWorld,PointSource.RightHandRay,true);
+                    else if(rightDown && rHit)Confirm(rPoint,toWorld,PointSource.RightRay);
                     else if(leftDown && lHit)Confirm(lPoint,toWorld,PointSource.LeftRay);
                     else if(Application.isPlaying)Debug.Log("LIVE_POINT skipped=no-surface");
-                }else if(y || b || keyLook){
+                }else if(y || b || keyLook || action==GestureAction.Gaze){
                     // A missing eye sample must never become a head selection.
-                    if(gHit && eyes==hadEyes)Confirm(center,toWorld,eyes?PointSource.Eyes:PointSource.HeadForward);
+                    if(gHit && eyes==hadEyes)Confirm(center,toWorld,eyes?PointSource.Eyes:PointSource.HeadForward,action==GestureAction.Gaze);
                     else if(Application.isPlaying)Debug.Log("LIVE_POINT skipped=unavailable-or-unstable-gaze");
                 }
             }
@@ -180,21 +210,23 @@ namespace RoomXR
             graphics.Hand(isLeft,true,hand.pose,ray,hit?point:ray.GetPoint(Mathf.Min(3,viewer.pointerReach)),hit,hand.grip);
             return hit;
         }
-        void Confirm(Vector3 point,Matrix4x4 matrix,PointSource source){
+        void Confirm(Vector3 point,Matrix4x4 matrix,PointSource source,bool byGesture=false){
             var result=new ScenePoint(point,matrix.inverse.MultiplyPoint3x4(point),source,cloud.name,
-                viewer.LiveId,viewer.LiveFrame);
+                viewer.LiveId,viewer.LiveFrame,byGesture);
             selectedAt=Time.unscaledTime;
+            if(byGesture)gesturePicks++;
             switch(source){
                 case PointSource.Eyes:eyePicks++;break;
                 case PointSource.LeftRay:leftPicks++;break;
-                case PointSource.RightRay:rightPicks++;break;
+                case PointSource.RightRay:
+                case PointSource.RightHandRay:rightPicks++;break;
                 case PointSource.HeadForward:headPicks++;break;
             }
             if(Application.isPlaying)
                 UnityEditor.SessionState.SetString(SummaryKey,
-                    $"眼动 {eyePicks}   左手 {leftPicks}   右手 {rightPicks}   头向 {headPicks}");
+                    $"眼动 {eyePicks}   左射线 {leftPicks}   右射线 {rightPicks}   头向 {headPicks}   其中手势 {gesturePicks}");
             viewer.ConfirmPoint(result);
-            Debug.Log($"{(Application.isPlaying?"LIVE_POINT":"TEST_POINT")} source={source} confirmed={++records} mapFrame={result.MapFrame}");
+            Debug.Log($"{(Application.isPlaying?"LIVE_POINT":"TEST_POINT")} source={source} confirmed={++records} mapFrame={result.MapFrame} gesture={byGesture}");
         }
     }
 }

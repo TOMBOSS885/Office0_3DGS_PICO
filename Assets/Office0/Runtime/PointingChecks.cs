@@ -14,6 +14,7 @@ namespace RoomXR
     static class PointingChecks
     {
         const string Menu="3DGS/验证选点（模拟手柄）";
+        const string HandMenu="3DGS/验证手势选点（无需头显）";
         static void Check(bool ok,string label){
             if(!ok)throw new InvalidOperationException("Point test: "+label);
         }
@@ -48,8 +49,80 @@ namespace RoomXR
             Debug.Log("POINT_CHECK geometry=PASS");
         }
 
+        [MenuItem(HandMenu,true)]
         [MenuItem(Menu,true)]
         static bool CanCheck()=>!EditorApplication.isPlayingOrWillChangePlaymode && !EditorApplication.isCompiling;
+
+        [MenuItem(HandMenu)]
+        internal static void HandCheck(){
+            if(!CanCheck())return;
+            Geometry();
+            var temp=new GameObject("Hand selection check"){hideFlags=HideFlags.HideAndDontSave,layer=31};
+            var data=ScriptableObject.CreateInstance<GaussianCloud>();
+            var target=new RenderTexture(64,64,16);
+            var old=RenderTexture.active;
+            try{
+                // Only this tiny test cloud is visible to the temporary camera.
+                var viewer=temp.AddComponent<GaussianViewer>();
+                viewer.previewPass=true;
+                viewer.shader=Shader.Find("Office0/Stereo Gaussian");
+                var xyz=new[]{new Vector4(0,0,1,.95f),new Vector4(0,0,1.001f,.8f),
+                    new Vector4(.2f,0,1,.95f),new Vector4(.2f,0,1.001f,.8f)};
+                var packed=new byte[xyz.Length*72];
+                for(int i=0;i<xyz.Length;i++){
+                    void Half(int slot,float value){
+                        var h=math.f32tof16(value);
+                        packed[i*72+slot*2]=(byte)h;
+                        packed[i*72+slot*2+1]=(byte)(h>>8);
+                    }
+                    Half(0,1);Half(3,1);Half(5,1);Half(34,.015f);
+                }
+                data.Init(xyz,packed,2,18,new Bounds(Vector3.forward,Vector3.one));
+                viewer.Load(data,false);
+                var cam=temp.AddComponent<Camera>();
+                cam.enabled=false;cam.cullingMask=1<<temp.layer;cam.nearClipPlane=.03f;
+                cam.stereoTargetEye=StereoTargetEyeMask.None;cam.targetTexture=target;
+                cam.Render();
+                var grid=viewer.GetSurface();
+                Check(grid!=null,"small cloud binding");grid.Complete();
+                var pointer=temp.AddComponent<PreviewPointing>();
+                pointer.Initialize(viewer,cam);
+                int calls=0;
+                viewer.TestPointSelected+=p=>calls++;
+                int external=0;
+                viewer.PointSelected+=p=>external++;
+                var straight=new Ray(Vector3.zero,Vector3.forward);
+                var right=new Ray(Vector3.zero,new Vector3(.2f,0,1));
+                GestureHand Sample(bool closed,Ray aim)=>new GestureHand{
+                    Sample=new FingerSample(closed ? .018f : .07f,.06f),Aim=aim,
+                    Wrist=new Vector3(.1f,-.1f,.3f),Knuckle=new Vector3(.1f,-.1f,.4f),
+                    Thumb=new Vector3(.08f,-.1f,.42f),Index=new Vector3(.09f,-.1f,.43f),
+                    Middle=new Vector3(.12f,-.1f,.46f)};
+                void Frames(int count,bool l=false,bool r=false,bool controller=false){
+                    for(int i=0;i<count;i++)pointer.Step(new PreviewHand{tracked=controller,pose=Pose.identity},
+                        default,false,false,1f/90,Sample(l,straight),Sample(r,r?right:straight));
+                }
+                viewer.requireTrackedEyes=true;
+                Frames(55);Frames(14,r:true);Frames(3);
+                Check(calls==1 && viewer.LastPoint?.Source==PointSource.RightHandRay &&
+                    viewer.LastPoint.Value.ByGesture && viewer.LastPoint.Value.WorldPosition.x>.15f,"fixed ray on release");
+                Frames(12,l:true);Frames(4);Check(calls==1,"USB missing");
+                viewer.usesEyeGaze=true;
+                Frames(12,l:true);Frames(3);
+                Check(calls==2 && viewer.LastPoint?.Source==PointSource.Eyes &&
+                    viewer.LastPoint.Value.ByGesture && viewer.LastPoint.Value.WorldPosition.x<.02f,"gaze hand");
+                Frames(55,true,true);Frames(5);Check(calls==2 && viewer.LastPoint==null,"clear chord");
+                Frames(12,r:true);Frames(2,controller:true);Frames(50,r:true);Frames(5);
+                Check(calls==2 && viewer.LastPoint==null,"controller preemption");
+                Check(external==0,"test reached external listener");
+                Debug.Log($"HAND_POINT_CHECK PASS simulated=true events={calls} ray=true gaze=true clear=true reconnect=true");
+            }finally{
+                RenderTexture.active=old;
+                if(temp.TryGetComponent<PreviewPointing>(out var pointer))pointer.Cleanup();
+                Object.DestroyImmediate(temp);Object.DestroyImmediate(data);
+                target.Release();Object.DestroyImmediate(target);
+            }
+        }
         [MenuItem(Menu)]
         static void Run(){
             if(!CanCheck() || !PreviewMemory.Check("选点验证",1L<<30))return;

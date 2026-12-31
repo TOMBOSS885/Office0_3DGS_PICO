@@ -247,7 +247,11 @@ internal static class PreviewMonitor
         string h=Device(XRNode.Head,out bool head);
         string l=Device(XRNode.LeftHand,out bool left);
         string r=Device(XRNode.RightHand,out bool right);
-        State("跟踪",$"头显 {h}   左手柄 {l}   右手柄 {r}",head && left && right,periodic);
+        var pointer=camera?camera.GetComponent<PreviewPointing>():null;
+        bool hands=pointer && pointer.UsingHands;
+        State("跟踪",$"头显 {h}   左手柄 {l}   右手柄 {r}",head && (hands || left || right),periodic);
+        if(pointer && viewer && viewer.pointInteraction)
+            State("手势",pointer.GestureStatus,hands || left || right || !PreviewPointing.GestureFallback,periodic);
         if(navigation){
             State("右摇杆",navigation.TurnDescription);
             if(navigation.TurnFrames!=lastTurnFrames){
@@ -274,7 +278,7 @@ internal static class PreviewMonitor
                 viewer.fastPreview?"固定采样":viewer.previewPass?"全量绘制":"等待模型进入串流";
             State("3DGS",$"{viewer.cloud.Count:N0} 个高斯   {mode}   Opacity {viewer.previewOpacity:0.###}",viewer.previewPass,periodic);
             State("交互",!viewer.pointInteraction?"选点已关闭":viewer.usesEyeGaze?"眼动 + 射线":
-                viewer.allowHeadPointer && !viewer.requireTrackedEyes?"头向 + 射线":"等待眼动，手柄射线可独立使用",
+                viewer.allowHeadPointer && !viewer.requireTrackedEyes?"头向 + 射线":"等待眼动，射线可独立使用",
                 viewer.pointInteraction && (viewer.usesEyeGaze || !viewer.requireTrackedEyes),periodic);
             bool sink=viewer.pointReceiver && viewer.pointReceiver.isActiveAndEnabled && viewer.pointReceiver is IScenePointSink;
             State("发送接口",sink?"已绑定本地接收组件，外部服务状态未知":viewer.pointReceiver?"接收组件未启用或类型不符":"未绑定接收组件，默认仅本地选点",!viewer.pointReceiver||sink);
@@ -322,9 +326,16 @@ internal static class PreviewMonitor
             string buttons="";
             foreach(string k in new[]{"LT","RT","B","Y","space","clear"})if(Value(line,k)=="True")buttons+=k+" ";
             Write("EVENT","[按键] "+buttons+(Value(line,"ready")=="True"?"":"   正在准备表面索引"));
+        }else if(line.StartsWith("LIVE_GESTURE action=")){
+            string action=Value(line,"action");
+            string label=action switch {
+                "Ray"=>"右手捏合，尝试选射线","Gaze"=>"左手捏合，尝试选圆圈",
+                "Clear"=>"双手清除","Forward"=>"前进","Back"=>"后退",_=>action
+            };
+            Write("EVENT","[手势] "+label);
         }else if(line.StartsWith("LIVE_POINT source=")){
             selections++;
-            Write("EVENT","[选中] "+Value(line,"source")+"   第 "+selections+" 次   所属地图帧 "+Value(line,"mapFrame"));
+            Write("EVENT","[选中] "+Value(line,"source")+(Value(line,"gesture")=="True"?"（手势）":"")+"   第 "+selections+" 次   所属地图帧 "+Value(line,"mapFrame"));
         }else if(line=="LIVE_POINT cleared")Write("EVENT","[选点] 已清除");
         else if(line.StartsWith("LIVE_POINT skipped="))Write("WAIT",line.Contains("no-surface")?"[选点] 射线未命中表面":"[选点] 注视无效、刚恢复或未命中表面");
         else if(line.StartsWith("LIVE_CHECK "))Write("INFO","[限时检查] "+line.Substring(11));

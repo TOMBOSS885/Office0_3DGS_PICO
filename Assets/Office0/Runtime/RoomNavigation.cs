@@ -32,12 +32,14 @@ namespace RoomXR
         public bool anchorAtSpawn;
         bool anchored;
         int validTrackingFrames;
-        [Tooltip("In the optional PICO hand mode, hold index pinch to move. Release to stop.")]
+        [Tooltip("电脑串流手势模式下长捏中指移动，松开停止。独立版使用食指。")]
         public bool allowHandMovement=true;
         [Range(.2f,1f)] public float pinchHoldSeconds=.45f;
+#if UNITY_ANDROID && !UNITY_EDITOR
         float pinchTimer;
         int previousPinch;
         bool handInputEnabled;
+#endif
         [Tooltip("Ignore the sample room limits for newly imported models.")] public bool freeForImportedFiles=true;
         public bool desktopOverlay=true;
         public bool IsXR {get; private set;}
@@ -152,7 +154,9 @@ namespace RoomXR
         }
         void OnApplicationFocus(bool focused){
             if(!focused)turn.Cancel();
+#if UNITY_ANDROID && !UNITY_EDITOR
             pinchTimer=0;previousPinch=0;
+#endif
         }
         void OnApplicationPause(bool value){
             paused=value;
@@ -200,7 +204,9 @@ namespace RoomXR
 #if UNITY_EDITOR_WIN
                 // The turn policy waits for a real centred sample after right-hand trim.
                 if(viewer && viewer.previewPass && viewer.pointInteraction){
-                    move=PreviewHand.NavigationAxis(move,PreviewHand.Grip(left),ref blockLeftStick);
+                    // A disconnected controller can retain its last non-zero axis.
+                    bool canMove=Tracked(left) && Tracked(InputDevices.GetDeviceAtXRNode(XRNode.Head));
+                    move=PreviewHand.NavigationAxis(move,!canMove || PreviewHand.Grip(left),ref blockLeftStick);
                     if(PreviewHand.Grip(right))stickAvailable=false;
                 }
 #endif
@@ -243,6 +249,13 @@ namespace RoomXR
             var motion=forward*move.y+Vector3.Cross(Vector3.up,forward)*move.x+Vector3.up*vertical;
             if(motion.sqrMagnitude>.00001f)Translate(Vector3.ClampMagnitude(motion,1)*speed*dt);
         }
+#if UNITY_EDITOR_WIN
+        internal void WalkByGesture(int direction,float dt){
+            if(!isActiveAndEnabled || !allowHandMovement || !IsXR || paused || !Application.isFocused || !head)return;
+            var forward=Vector3.ProjectOnPlane(head.transform.forward,Vector3.up).normalized;
+            Translate(forward*(direction*Mathf.Clamp(walkSpeed,0,.55f)*Mathf.Min(.033f,dt)));
+        }
+#endif
         void Translate(Vector3 delta){
             if(useRoomLimits && !(freeForImportedFiles && (externalFrame|| (viewer && viewer.cloud!=viewer.stagedCloud)))){
                 var pos=head.transform.position;

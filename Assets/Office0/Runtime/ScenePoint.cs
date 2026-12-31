@@ -3,7 +3,7 @@ using UnityEngine;
 
 namespace RoomXR
 {
-    public enum PointSource { LeftRay, RightRay, Eyes, HeadForward }
+    public enum PointSource { LeftRay, RightRay, Eyes, HeadForward, RightHandRay }
 
     // A snapshot taken only on confirmation. ModelPosition is in native
     // PLY units, before axis conversion and the calibrated scene transform.
@@ -11,12 +11,15 @@ namespace RoomXR
     {
         public readonly Vector3 WorldPosition, ModelPosition;
         public readonly PointSource Source;
+        // A pinch can confirm the same gaze target as a B/Y press.
+        public readonly bool ByGesture;
         public readonly string Model;
         // Empty and zero for the static control. Never infer a live ID from a PLY slot.
         public readonly string MapId;
         public readonly int MapFrame;
         public readonly long UnixMilliseconds;
-        public ScenePoint(Vector3 world,Vector3 model,PointSource source,string name,string mapId="",int mapFrame=0){
+        public ScenePoint(Vector3 world,Vector3 model,PointSource source,string name,string mapId="",int mapFrame=0,bool byGesture=false){
+            ByGesture=byGesture;
             MapId=mapId;MapFrame=mapFrame;
             WorldPosition=world;ModelPosition=model;Source=source;Model=name;
             UnixMilliseconds=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();

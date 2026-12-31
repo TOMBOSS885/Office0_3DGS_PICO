@@ -63,6 +63,8 @@ namespace RoomXR
             readonly GameObject group;
             readonly PreviewPointVisuals owner;
             readonly Color color;
+            LineRenderer fingers;
+            Renderer thumb,index,middle;
             public HandView(PreviewPointVisuals owner,bool left){
                 this.owner=owner;color=left?Left:Right;
                 group=Child(owner.root.transform,left?"Left controller":"Right controller");
@@ -81,10 +83,42 @@ namespace RoomXR
                 Tip=owner.Ring(left?"Left hit":"Right hit");
                 Tip.transform.SetParent(group.transform,false);
             }
-            public void Show(bool tracked,Pose pose,Ray ray,Vector3 end,bool hit,bool trim){
+            void ShowInput(bool tracked,bool gesture){
                 if(group.activeSelf!=tracked)group.SetActive(tracked);
                 if(!tracked)return;
+                if(Model && Model.activeSelf==gesture)Model.SetActive(!gesture);
+                if(fingers && fingers.gameObject.activeSelf!=gesture)fingers.gameObject.SetActive(gesture);
+            }
+            public void Show(bool tracked,Pose pose,Ray ray,Vector3 end,bool hit,bool trim){
+                ShowInput(tracked,false);
+                if(!tracked)return;
                 if(Model)Model.transform.SetPositionAndRotation(pose.position,pose.rotation);
+                ShowRay(ray,end,hit,trim);
+            }
+            public void ShowFingers(GestureHand hand,bool held,bool drawRay,Vector3 end,bool hit){
+                ShowInput(hand.Sample.Tracked,true);
+                if(!hand.Sample.Tracked)return;
+                if(!fingers){
+                    fingers=Child(group.transform,"Tracked fingertips").AddComponent<LineRenderer>();
+                    Configure(fingers,owner.ink);
+                    fingers.useWorldSpace=true;fingers.positionCount=6;
+                    fingers.widthMultiplier=.006f;
+                    thumb=owner.Ring("Thumb");index=owner.Ring("Index");middle=owner.Ring("Middle");
+                    foreach(var tip in new[]{thumb,index,middle})tip.transform.SetParent(fingers.transform,false);
+                }
+                Color tint=held?Color.white:color;
+                owner.Style(fingers,tint,0,true);
+                fingers.SetPosition(0,hand.Thumb);fingers.SetPosition(1,hand.Wrist);
+                fingers.SetPosition(2,hand.Knuckle);fingers.SetPosition(3,hand.Index);
+                fingers.SetPosition(4,hand.Knuckle);fingers.SetPosition(5,hand.Middle);
+                owner.Place(thumb,hand.Thumb,tint,.042f,true);
+                owner.Place(index,hand.Index,tint,.042f,true);
+                owner.Place(middle,hand.Middle,tint,.032f,true);
+                if(drawRay)ShowRay(hand.Aim,end,hit,held);
+                else Beam.enabled=Tip.enabled=false;
+            }
+            void ShowRay(Ray ray,Vector3 end,bool hit,bool trim){
+                Beam.enabled=true;
                 Color c=trim?Color.white:color;
                 if(!hit)c.a=.45f;
                 float d=Vector3.Distance(end,owner.eye.position);
@@ -113,6 +147,10 @@ namespace RoomXR
         public void Hand(bool isLeft,bool tracked,Pose pose,Ray ray,Vector3 end,bool hit,bool trim){
             (isLeft?left:right).Show(tracked,pose,ray,end,hit,trim);
         }
+        public void Gestures(HandGestureController hands,Vector3 end,bool hit){
+            left.ShowFingers(hands.Left,hands.LeftHeld,false,default,false);
+            right.ShowFingers(hands.Right,hands.RightHeld,true,end,hit);
+        }
         public void Gaze(bool enabled,bool eyes,Vector3 position,bool hit){
             if(!enabled){cursor.enabled=false;return;}
             var color=eyes?Eye:Head;
@@ -122,7 +160,7 @@ namespace RoomXR
         public void Selection(PointSource? source,Vector3 position,float pulse){
             if(!source.HasValue){marker.enabled=false;return;}
             Color color=source.Value switch {
-                PointSource.LeftRay=>Left,PointSource.RightRay=>Right,
+                PointSource.LeftRay=>Left,PointSource.RightRay or PointSource.RightHandRay=>Right,
                 PointSource.Eyes=>Eye,_=>Head
             };
             Place(marker,position,color,.048f+.018f*pulse,true,true);
