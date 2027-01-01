@@ -2,11 +2,13 @@ using System;
 
 namespace RoomXR
 {
-    public enum RoomTurnMode { Smooth, Snap }
+    public enum RoomTurnMode { Smooth = 0, Snap = 1 }
 
     // Both axes have already passed through the navigation stick's radial deadzone.
     internal struct RoomTurnPolicy
     {
+        public const RoomTurnMode DefaultMode = RoomTurnMode.Snap;
+        public const float DefaultSnapDegrees = 30f;
         public const float DefaultSpeed=60f, DefaultEase=.08f;
         const float MaxStep=1f/30f;
         float drive;
@@ -32,12 +34,13 @@ namespace RoomXR
                 return 0;
             }
             float ax=Math.Abs(x),ay=Math.Abs(y);
-            if(ax<.28f)snapLatched=false;
+            // Rolling around the rim through the lift axis is not a second push.
+            if(ax<.28f && ay<.28f)snapLatched=false;
             bool lift=ay>.25f && ax<.35f;
             if(lift && allowVertical)vertical=y*.65f;
             if(mode==RoomTurnMode.Snap){
                 drive=0;
-                if(snapLatched || ax<=.70f)return 0;
+                if(snapLatched || ax<=.70f || ay>=ax)return 0;
                 snapLatched=true;
                 return Math.Sign(x)*snapDegrees;
             }

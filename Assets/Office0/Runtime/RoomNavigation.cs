@@ -15,13 +15,17 @@ namespace RoomXR
         public Transform spawn;
         public GaussianViewer viewer;
         [Min(.05f)] public float walkSpeed=1.1f;
-        [Tooltip("Smooth 按右摇杆推幅连续转向，Snap 每次推杆转过一个固定角度。旋转中心为当前头部位置。")]
-        public RoomTurnMode turnMode=RoomTurnMode.Smooth;
+        // Old scenes can serialize turnMode=0 (Smooth). Start the new preference
+        // at Snap without changing enum values or rewriting the scene on load.
+        [SerializeField, Tooltip("默认 Snap。左右推一次转一个固定角度，回中后再推。Smooth 为连续转向。")]
+        RoomTurnMode stickTurnMode = RoomTurnPolicy.DefaultMode;
+        public RoomTurnMode turnMode { get => stickTurnMode; set => stickTurnMode = value; }
+        [Tooltip("Snap 每次绕当前头部位置转动的角度。")]
+        [Range(10,90)] public float snapDegrees = RoomTurnPolicy.DefaultSnapDegrees;
         [Tooltip("平滑模式满推角速度，单位为度/秒。")]
         [Range(1f,180f)] public float turnDegreesPerSecond=RoomTurnPolicy.DefaultSpeed;
         [Tooltip("由静止加速到满速的时间（秒），松开摇杆立即停转。")]
         [Range(0,.25f)] public float turnEaseSeconds=RoomTurnPolicy.DefaultEase;
-        [Range(10,90)] public float snapDegrees=30;
         [Range(.05f,.6f)] public float stickDeadzone=.18f;
         [Min(.1f)] public float mouseSensitivity=.15f;
         [Tooltip("Clamps only software motion. Never clamps the tracked HMD.")]
@@ -55,7 +59,7 @@ namespace RoomXR
                 if(turnDescription==null || config!=describedTurn){
                     describedTurn=config;
                     turnDescription=turnMode==RoomTurnMode.Snap
-                        ? System.FormattableString.Invariant($"跳转 {snapDegrees:0.##}°   死区 {stickDeadzone:0.###}")
+                        ? System.FormattableString.Invariant($"分段转向 {snapDegrees:0.##}°   回中后再推")
                         : System.FormattableString.Invariant($"平滑 {turnDegreesPerSecond:0.##}°/秒   缓入 {turnEaseSeconds*1000f:0.#} ms   死区 {stickDeadzone:0.###}");
                 }
                 return turnDescription;

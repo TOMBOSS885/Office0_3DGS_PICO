@@ -17,8 +17,27 @@ static class RoomTurnChecks
     static float Snap(ref RoomTurnPolicy turn,float x,float degrees=30)=>
         turn.Step(x,0,Dt,RoomTurnMode.Snap,60,.08f,degrees,true,out _);
 
+    static void DefaultSnap(){
+        Check(RoomTurnPolicy.DefaultMode==RoomTurnMode.Snap,"snap by default");
+        foreach(int hz in new[]{30,60,72,90,120}){
+            var turn=new RoomTurnPolicy();
+            float Push(float x,float y=0) => turn.Step(x,y,1f/hz,RoomTurnPolicy.DefaultMode,
+                RoomTurnPolicy.DefaultSpeed,RoomTurnPolicy.DefaultEase,RoomTurnPolicy.DefaultSnapDegrees,true,out _);
+            Near(Push(1),30,"one right step");
+            for(int i=0;i<2*hz;i++)Near(Push(1),0,"held does not repeat");
+            Near(Push(0,1),0,"vertical");
+            Near(Push(-1),0,"moving around rim does not rearm");
+            Near(Push(0),0,"center");
+            Near(Push(.705f,.708f),0,"vertical-dominant diagonal");
+            Near(Push(-1),-30,"one left step");
+            turn.Cancel();
+            Near(Push(1),0,"focus or tracking recovery requires center");
+            Near(Push(0),0,"center after interruption");
+            Near(Push(1),30,"next deliberate push");
+        }
+        Console.WriteLine("PASS default snap +/-30 deg at 30/60/72/90/120 Hz, hold, rim, lift, release, interruption");
+    }
     static void Timing(){
-        Check(default(RoomTurnMode)==RoomTurnMode.Smooth,"smooth by default");
         foreach(int hz in new[]{30,60,72,90,120}){
             var turn=new RoomTurnPolicy();
             double degrees=0;
@@ -124,6 +143,7 @@ static class RoomTurnChecks
         Console.WriteLine($"PASS {steps} warmed-up smooth steps, managed bytes={bytes}");
     }
     static void Main(){
+        DefaultSnap();
         Timing();
         Analog();
         Interruptions();
