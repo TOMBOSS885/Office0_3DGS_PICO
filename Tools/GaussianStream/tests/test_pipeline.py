@@ -69,6 +69,22 @@ class PipelineTests(unittest.TestCase):
         worker.join(1)
         self.assertFalse(worker.is_alive())
         self.assertTrue(cancelled.is_set())
+
+    def test_finite_capture_releases_watcher_before_service_shutdown(self):
+        stop = threading.Event()
+        source = SimpleNamespace(cancel=Mock())
+        previous = set(threading.enumerate())
+        try:
+            with map_server.source_stop_scope(source, stop):
+                watchers = [t for t in threading.enumerate()
+                            if t not in previous and t.name == "source-cancel"]
+                self.assertEqual(len(watchers), 1)
+            self.assertFalse(watchers[0].is_alive())
+            self.assertFalse(stop.is_set())
+            source.cancel.assert_not_called()
+        finally:
+            stop.set()
+
     def test_remote_camera_retries_initial_connection(self):
         camera = RemoteCamera("127.0.0.1", 1)
         thread = Mock()

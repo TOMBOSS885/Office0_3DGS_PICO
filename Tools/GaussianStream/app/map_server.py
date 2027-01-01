@@ -40,28 +40,31 @@ def _is_loopback_bind(bind):
 def source_stop_scope(source, stop):
     """Wake a physical or remote source when the managed service stops."""
     cancel = getattr(source, "cancel", None)
+    if not callable(cancel):
+        yield source
+        return
+
+    # A finite capture can end long before the TCP service stops. Do not
+    # retain the device in a thread waiting for the server to shut down.
     done = threading.Event()
-    watcher = None
-    if callable(cancel):
-        def watch():
-            if stop.wait() and not done.is_set():
-                try:
-                    cancel()
-                except Exception as exc:
-                    log.debug("source cancel failed: %s", exc)
-        watcher = threading.Thread(target=watch, name="source-cancel", daemon=True)
-        watcher.start()
+
+    def watch():
+        while not stop.is_set():
+            if done.wait(.05):
+                return
+        try:
+            cancel()
+        except Exception as exc:
+            log.debug("source cancel failed: %s", exc)
+
+    watcher = threading.Thread(target=watch, name="source-cancel", daemon=True)
+    watcher.start()
     try:
         yield source
     finally:
         done.set()
-        if callable(cancel):
-            try:
-                cancel()
-            except Exception as exc:
-                log.debug("source cancel failed: %s", exc)
-        if watcher is not None:
-            watcher.join(timeout=.5)
+        watcher.join(timeout=.5)
+        # Normal device teardown belongs to the source context manager.
 
 
 def open_camera(args, stack):
