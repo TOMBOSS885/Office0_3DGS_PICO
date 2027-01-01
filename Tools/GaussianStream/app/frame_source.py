@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from io import BytesIO
+import operator
 from pathlib import Path
 import time
 
@@ -35,6 +36,24 @@ class RgbdInput:
     pose: np.ndarray | None = None
     jpeg: bytes | None = None
     png: bytes | None = None
+
+
+def validate_input(frame: RgbdInput, calibration: Calibration, previous_id: int,
+                   previous_stamp: int) -> tuple[int, int]:
+    """Validate before odometry, publishing or updating any input counters."""
+    h, w = calibration.height, calibration.width
+    if (not isinstance(frame.rgb, np.ndarray) or not isinstance(frame.depth, np.ndarray)
+            or frame.rgb.shape != (h, w, 3) or frame.depth.shape != (h, w)
+            or frame.rgb.dtype != np.uint8 or frame.depth.dtype != np.uint16):
+        raise ValueError(f"expected calibrated RGB8 and aligned Z16 at {w}x{h}")
+    if any(isinstance(v, (bool, np.bool_)) for v in (frame.frame_id, frame.timestamp_us)):
+        raise ValueError("invalid RGB-D frame number or timestamp")
+    number, stamp = operator.index(frame.frame_id), operator.index(frame.timestamp_us)
+    if number <= previous_id or stamp <= previous_stamp:
+        raise ValueError("duplicate or out-of-order RGB-D frame number or timestamp")
+    if max(number, stamp) >= 2**64 - 1:  # GSP2 reserves UINT64_MAX for unknown.
+        raise ValueError("out-of-range RGB-D frame metadata")
+    return number, stamp
 
 
 class ReplicaSource:

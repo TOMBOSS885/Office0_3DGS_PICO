@@ -160,7 +160,7 @@ class GpsSlamMapper:
 
     @staticmethod
     def configure(args):
-        if args.tracking not in (None, "internal"):
+        if getattr(args, "tracking", None) not in (None, "internal"):
             raise ValueError("GPS-SLAM 自行跟踪位姿，请移除 --tracking")
         if args.gps_device < 0 or not 16384 <= args.gps_blocks <= 262144 or args.gps_blocks % 16:
             raise ValueError("GPU 编号应非负，TSDF 块数为 16384–262144 内 16 的倍数")

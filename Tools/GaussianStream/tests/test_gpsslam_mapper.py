@@ -1,6 +1,6 @@
 """CPU-only tests for GPS-SLAM dispatch, native packets and lifecycle boundaries."""
-from contextlib import ExitStack
-from io import BytesIO
+from contextlib import ExitStack, redirect_stderr
+from io import BytesIO, StringIO
 import os
 from pathlib import Path
 import struct
@@ -64,12 +64,19 @@ class GpsTests(unittest.TestCase):
             args = map_server.arguments(["--mapper", "gpsslam", "--source", source])
             map_server.MAPPERS[args.mapper].configure(args)
             self.assertEqual(args.tracking, "internal")
-        for option in (["--tracking", "dataset"], ["--gps-blocks", "16385"], ["--frames", "1"]):
+        for option in (["--gps-blocks", "16385"], ["--frames", "1"]):
             with self.assertRaises(ValueError):
                 gps.GpsSlamMapper.configure(map_server.arguments(["--mapper", "gpsslam", *option]))
         self.args.gps_root = None
         with self.assertRaises(ValueError):
             runtime.TrainerRuntime(self.args)
+
+    def test_cli_rejects_flags_owned_by_other_backends_in_any_order(self):
+        for options in (["--mapper", "gpsslam", "--tracking", "dataset"],
+                        ["--stride", "3", "--mapper=gpsslam"], ["--gps-blocks", "16384"]):
+            with self.subTest(argv=options), redirect_stderr(StringIO()) as errors, self.assertRaises(SystemExit):
+                map_server.arguments(options)
+            self.assertIn("unrecognized arguments", errors.getvalue())
 
     def test_lossless_usb_and_original_recording(self):
         frame = photo(8)

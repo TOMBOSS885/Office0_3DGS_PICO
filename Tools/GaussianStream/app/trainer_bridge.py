@@ -12,12 +12,12 @@ import operator
 import threading
 import time
 
-import numpy as np
-
 if __package__:
+    from .frame_source import validate_input
     from .full_map import FullMapPublisher
     from .gaussian_stream import MapState, Tag
 else:
+    from frame_source import validate_input
     from full_map import FullMapPublisher
     from gaussian_stream import MapState, Tag
 
@@ -43,17 +43,10 @@ class TrainerBridge:
     def on_input(self, step, frame):
         """Use the optimizer's step ID, independent of the sensor's frame ID."""
         step = operator.index(step)
-        frame_id = operator.index(frame.frame_id)
-        stamp = operator.index(frame.timestamp_us)
-        h, w = self.calibration.height, self.calibration.width
-        if (frame.rgb.shape != (h,w,3) or frame.depth.shape != (h,w)
-                or frame.rgb.dtype != np.uint8 or frame.depth.dtype != np.uint16):
-            raise ValueError("expected calibrated RGB8 and aligned Z16")
         with self._lock:
-            if step <= self._step or frame_id <= self._frame_id or stamp <= self._timestamp:
+            if step <= self._step:
                 raise ValueError("duplicate or out-of-order trainer input")
-            if max(frame_id, stamp) >= 2**64 - 1:
-                raise ValueError("out-of-range trainer metadata")
+            frame_id, stamp = validate_input(frame, self.calibration, self._frame_id, self._timestamp)
             self._pending[step] = frame_id, stamp
             self._step, self._frame_id, self._timestamp = step, frame_id, stamp
             if len(self._pending) > self._history:

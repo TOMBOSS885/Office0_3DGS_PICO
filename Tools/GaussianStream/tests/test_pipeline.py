@@ -99,7 +99,7 @@ class PipelineTests(unittest.TestCase):
     def test_finite_input_closes_while_final_map_stays_available(self):
         source_closed = threading.Event()
         stop = threading.Event()
-        source = SimpleNamespace(calibration=Calibration(), total=1)
+        source = SimpleNamespace(calibration=Calibration(width=32, height=24), total=1)
         source.read = lambda: SimpleNamespace(
             frame_id=0, timestamp_us=123, pose=np.eye(4),
             rgb=np.ones((24,32,3), np.uint8), depth=np.full((24,32),4000,np.uint16))
@@ -210,7 +210,7 @@ class PipelineTests(unittest.TestCase):
     def test_bad_depth_and_failed_tracking_never_advance_the_map_source(self):
         state = MapState(IDENTITY)
         opts = SimpleNamespace(voxel_mm=16, stride=7, max_points=1000, tracking="dataset", batch=4, frames=4)
-        pipeline = MappingPipeline(SimpleNamespace(calibration=Calibration()), state, None, opts)
+        pipeline = MappingPipeline(SimpleNamespace(calibration=Calibration(width=32, height=24)), state, None, opts)
         photo = SimpleNamespace(rgb=np.ones((24,32,3), np.uint8), depth=np.full((24,32),4000,np.uint16),
                                 pose=np.eye(4), frame_id=0, timestamp_us=1000)
         pipeline.process(photo, False)
@@ -225,6 +225,26 @@ class PipelineTests(unittest.TestCase):
             pipeline.process(photo, True)
         self.assertEqual((pipeline.read,pipeline.integrated,pipeline.no_depth,pipeline.lost), (4,2,1,1))
         self.assertEqual(state.packet_after(1).source,(1,2000))
+
+    def test_invalid_fusion_metadata_never_advances_tracker_or_preview(self):
+        opts = map_server.arguments(["--tracking", "dataset"])
+        source = SimpleNamespace(calibration=Calibration(width=32, height=24))
+        video, state = Mock(), MapState(IDENTITY)
+        pipeline = MappingPipeline(source, state, video, opts)
+        photo = SimpleNamespace(rgb=np.ones((24,32,3), np.uint8), depth=np.full((24,32),4000,np.uint16),
+                                pose=np.eye(4), frame_id=12, timestamp_us=800)
+        pipeline.process(photo, False)
+        pipeline.tracker = Mock()
+        for changes in (dict(frame_id=12), dict(timestamp_us=799), dict(timestamp_us=800),
+                        dict(timestamp_us=2**64-1), dict(frame_id=True), dict(rgb=photo.rgb[:10]),
+                        dict(depth=photo.depth.astype(np.float32))):
+            fields = vars(photo) | dict(frame_id=13, timestamp_us=900) | changes
+            with self.subTest(field=next(iter(changes))), self.assertRaises(ValueError):
+                pipeline.process(SimpleNamespace(**fields), True)
+        pipeline.tracker.track.assert_not_called()
+        video.publish_input.assert_called_once()
+        self.assertEqual((pipeline.read, pipeline.previous_id, pipeline.previous_stamp, state.revision),
+                         (1, 12, 800, 1))
 
     @unittest.skipUnless(os.environ.get("OFFICE0_INPUT") and find_spec("cv2"),
                          "set OFFICE0_INPUT and install OpenCV for the network test")
