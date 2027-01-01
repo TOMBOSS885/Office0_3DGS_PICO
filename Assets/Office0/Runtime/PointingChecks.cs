@@ -150,7 +150,8 @@ namespace RoomXR
         }
         [MenuItem(Menu)]
         static void Run(){
-            if(!CanCheck() || !PreviewMemory.Check("选点验证",1L<<30))return;
+            if(!CanCheck())return;
+            PreviewMemory.Check("选点验证",1L<<30);
             Geometry();
             var v=Object.FindFirstObjectByType<GaussianViewer>();
             var nav=Object.FindFirstObjectByType<RoomNavigation>();

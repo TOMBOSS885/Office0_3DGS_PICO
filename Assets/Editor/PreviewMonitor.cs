@@ -297,8 +297,8 @@ internal static class PreviewMonitor
         if(line.StartsWith("静态模型有",StringComparison.Ordinal) || line.StartsWith("静态加载上限",StringComparison.Ordinal)){
             Write("WAIT","[静态模型] "+line);return;
         }
-        if(line.StartsWith("3DGS 已暂停",StringComparison.Ordinal) || line.StartsWith("无法读取 Windows 内存",StringComparison.Ordinal)){
-            Write("WAIT","[内存保护] "+line);return;
+        if(line.StartsWith("3DGS 内存余量较低",StringComparison.Ordinal) || line.StartsWith("无法读取 Windows 内存",StringComparison.Ordinal)){
+            Write("WAIT","[内存] "+line);return;
         }
         if(type==LogType.Exception || type==LogType.Error){
             State("Unity","检测到错误，请在 Unity Console 中查看详情",false);

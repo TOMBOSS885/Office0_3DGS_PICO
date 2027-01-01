@@ -26,7 +26,8 @@ static class PreviewCheck
 
     [MenuItem(StartMenu)]
     internal static void Start(){
-        if(!CanStart() || !PreviewMemory.Check("短时验证",1L<<30))return;
+        if(!CanStart())return;
+        PreviewMemory.Check("短时验证",1L<<30);
         SessionState.SetBool(Key,true);
         EditorApplication.EnterPlaymode();
     }
@@ -48,14 +49,11 @@ static class PreviewCheck
         double now=EditorApplication.timeSinceStartup;
         if(now<checkAt)return;
         checkAt=now+.25;
-        bool ok=PreviewMemory.Read(out var commit,out var ram);
-        minCommit=Math.Min(minCommit,commit);
-        minRam=Math.Min(minRam,ram);
-        if(now<deadline){
-            if(!ok || !PreviewMemory.Enough(commit,ram,512UL<<20))
-                Debug.LogWarning("LIVE_CHECK memory warning_only");
-            return;
+        if(PreviewMemory.ReadAndWarn("短时验证",512L<<20,out var commit,out var ram)){
+            minCommit=Math.Min(minCommit,commit);
+            minRam=Math.Min(minRam,ram);
         }
+        if(now<deadline)return;
         EditorApplication.update-=Watch;
         Debug.Log("LIVE_CHECK timed stop");
         EditorApplication.ExitPlaymode();
@@ -70,7 +68,7 @@ static class PreviewCheck
             Object.FindObjectsByType<GaussianViewer>(FindObjectsSortMode.None).Length!=1){
             Debug.LogWarning("请选择带单个 Gaussian Viewer 和出生点的电脑场景。");return;
         }
-        if(!PreviewMemory.Check("画质对比",768L<<20))return;
+        PreviewMemory.Check("画质对比",768L<<20);
         var input=v.cloud;
         string folder="Focus-"+DateTime.Now.ToString("yyyyMMdd-HHmmss-fff");
         Directory.CreateDirectory("Evidence/"+folder);
@@ -86,7 +84,7 @@ static class PreviewCheck
             v.drawInSceneView=false;
             // Same camera, same source and same pressure, no second cloud.
             void Capture(string name){
-                if(!PreviewMemory.Check("画质取样",512L<<20))throw new InvalidOperationException("Insufficient preview memory");
+                PreviewMemory.Check("画质取样",512L<<20);
                 RoomCheck.Capture(v,cam,folder+"/"+name);
                 Debug.Log($"LIVE_IMAGE {folder}/{name} fov={cam.fieldOfView} degrees={v.focusDegrees} pressure={v.lodPressure} core={v.FocusCount} visible={v.VisibleCount}");
             }

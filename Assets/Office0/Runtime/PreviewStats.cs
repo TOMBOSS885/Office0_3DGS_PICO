@@ -209,12 +209,7 @@ namespace RoomXR
         void Start(){
             head=GetComponent<Camera>();viewer=FindFirstObjectByType<GaussianViewer>();
             if(!viewer || (!viewer.cloud && !viewer.IsLive)){enabled=false;return;}
-            if(!viewer.IsLive && !PreviewMemory.Check("串流初始化",(long)viewer.cloud.Count*(16+viewer.cloud.Words*4+48))){
-                viewer.SuspendForMemory();
-                enabled=false;
-                UnityEditor.EditorApplication.isPlaying=false;
-                return;
-            }
+            if(!viewer.IsLive)PreviewMemory.Check("串流初始化",(long)viewer.cloud.Count*(16+viewer.cloud.Words*4+48));
             oldTarget=Application.targetFrameRate;oldQueue=QualitySettings.maxQueuedFrames;
             oldSync=QualitySettings.vSyncCount;oldAA=QualitySettings.antiAliasing;
             oldBackground=Application.runInBackground;oldSceneView=viewer.drawInSceneView;

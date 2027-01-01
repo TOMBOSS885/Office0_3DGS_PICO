@@ -75,8 +75,7 @@ namespace RoomXR
             log = new StreamLog(root, local);
             log.Receive($"启动 source={input.source} mode={input.ModeName} stereo={requireStereo} logs={Folder}");
             log.FlushConsole();
-            if (!PreviewMemory.Check("实时地图", 1L << 30))
-                throw new InvalidOperationException("系统可用内存不足");
+            PreviewMemory.Check("实时地图", 1L << 30);
             if (input.maxPoints < 1 || input.maxPoints > 4000000)
                 throw new ArgumentOutOfRangeException(nameof(input.maxPoints), "点数上限应在 1 至 400 万之间");
             limit = input.maxPoints;
@@ -90,8 +89,7 @@ namespace RoomXR
             }
             if (local)
             {
-                if (!PreviewMemory.Check("本机 RGB-D 建图", limit * 350L + (256L << 20)))
-                    throw new InvalidOperationException("没有足够内存启动本机建图，请降低上限或释放内存。");
+                PreviewMemory.Check("本机 RGB-D 建图", limit * 350L + (256L << 20));
                 server = new LocalMapServer(root, LiveGaussianSource.Python, LiveGaussianSource.RgbdDirectory,
                     log.Send, limit, input.captureFps, input.publishEvery, input.LocalBackend(),
                     preview == null ? 0 : input.previewFps, testFrames > 0 ? testFrames : input.frameLimit,
@@ -137,8 +135,11 @@ namespace RoomXR
             receiver = new GaussianReceiver(host, port, limit, CanAllocate, log.Receive);
         }
 
-        static bool CanAllocate(long bytes) =>
+        static bool CanAllocate(long bytes)
+        {
             PreviewMemory.Check("接收地图", bytes + (256L << 20));
+            return true; // GSP also supports callers with a hard allocation budget.
+        }
 
         public void TogglePause()
         {

@@ -14,7 +14,8 @@ static class UsbGazeMenu
     static bool CanTest()=>!EditorApplication.isPlayingOrWillChangePlaymode && !EditorApplication.isCompiling;
     [MenuItem(Test)]
     static void CheckEyes(){
-        if(!CanTest() || !PreviewMemory.Check("九点测试",1L<<30))return;
+        if(!CanTest())return;
+        PreviewMemory.Check("九点测试",1L<<30);
         var viewer=Object.FindFirstObjectByType<GaussianViewer>();
         if(!Camera.main || !viewer || !viewer.cloud || viewer.mobilePass){
             Debug.LogWarning("请先打开 Map 场景。");return;

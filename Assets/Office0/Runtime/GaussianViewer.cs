@@ -96,8 +96,10 @@ namespace RoomXR
         GaussianSurfaceIndex surface;
         internal GaussianSurfaceIndex GetSurface(){
             if(!cloud || bound!=cloud || !previewPass || !mat || !xyz.IsCreated)return null;
-            if(surface==null && PreviewMemory.Check("选点索引",GaussianSurfaceIndex.EstimateBytes(cloud.Count)))
+            if(surface==null){
+                PreviewMemory.Check("选点索引",GaussianSurfaceIndex.EstimateBytes(cloud.Count));
                 surface=new GaussianSurfaceIndex(xyz,cloud.Bounds);
+            }
             return surface;
         }
         [System.NonSerialized] public bool lodActive;
@@ -116,11 +118,6 @@ namespace RoomXR
             // Editor cameras no longer need desktop buffers during the Play
             // transition. The XR pass creates its own material and order.
             Release();
-        }
-        internal void SuspendForMemory(){
-            Release();
-            retryBindAt=UnityEditor.EditorApplication.timeSinceStartup+10;
-            Status="3DGS · 内存不足，暂停绘制";
         }
         public int FocusCount { get; private set; }
         public int LodUpdates { get; private set; }
@@ -225,11 +222,7 @@ namespace RoomXR
             Release();
 #if UNITY_EDITOR_WIN
             long uploadBytes=(long)cloud.Count*(cloud.Words*4+16+48);
-            if(!PreviewMemory.Check("上传",uploadBytes)){
-                SuspendForMemory();
-                if(Application.isBatchMode)throw new InvalidOperationException(Status);
-                return;
-            }
+            PreviewMemory.Check("上传",uploadBytes);
 #endif
             try{BindBuffers();}
             catch{
@@ -357,7 +350,8 @@ namespace RoomXR
                 }
             }
 #if UNITY_EDITOR_WIN
-            if(UnityEditor.EditorApplication.timeSinceStartup<retryBindAt || !PreviewMemory.CanRender(this))return;
+            if(UnityEditor.EditorApplication.timeSinceStartup<retryBindAt)return;
+            PreviewMemory.MonitorRender();
             if(IsLive && (scene || cam!=liveCamera || !mat || bound!=cloud || mat.shader!=shader))return;
 #endif
             if(bound!=cloud|| (mat&&mat.shader!=shader))Bind();

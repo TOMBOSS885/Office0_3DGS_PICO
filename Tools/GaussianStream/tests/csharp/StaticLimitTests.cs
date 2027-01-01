@@ -191,7 +191,7 @@ namespace RoomXR
     static class PreviewMemory
     {
         public static int calls;
-        public static bool Check(string phase, long bytes) { calls++; return false; }
+        public static void Check(string phase, long bytes) { calls++; }
     }
 }
 

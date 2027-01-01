@@ -19,6 +19,29 @@ internal sealed class LiveSourceInspector : Editor
     static readonly string[] Algorithms = { "轻量级表面融合 · CPU", "GPS-SLAM · GPU 训练" };
     static readonly string[] Presets = { "快速 · 14 次迭代", "均衡 · 36 次迭代", "精细 · 50 次迭代" };
     static readonly string[] Keyframes = { "RGB8 · 节省内存", "Float32" };
+    static double nextMemoryRead;
+    static string memoryNote;
+    static MessageType memoryLevel;
+
+    static void DrawMemory()
+    {
+        double now = EditorApplication.timeSinceStartup;
+        if (memoryNote == null || now >= nextMemoryRead)
+        {
+            nextMemoryRead = now + 1;
+            memoryLevel = MessageType.Warning;
+            if (!PreviewMemory.Read(out var commit, out var ram))
+                memoryNote = "无法读取 Windows 内存状态。仍可启动，建议手动确认余量。";
+            else
+            {
+                const double GiB = 1L << 30;
+                memoryNote = $"可用提交 {commit/GiB:F1} GiB　可用 RAM {ram/GiB:F1} GiB";
+                if (PreviewMemory.MappingRecommended(commit,ram)) memoryLevel = MessageType.None;
+                else memoryNote += "\n低于建议的 10 / 6 GiB。仍可启动，实际分配失败会中断任务。";
+            }
+        }
+        EditorGUILayout.HelpBox(memoryNote, memoryLevel);
+    }
 
     static void DrawGps(SerializedObject settings)
     {
@@ -58,8 +81,7 @@ internal sealed class LiveSourceInspector : Editor
             EditorGUILayout.HelpBox("GPS-SLAM 至少需要两帧。建议先用 48 帧短测。", MessageType.Warning);
         if (settings.FindProperty("maxPoints").intValue > 3000000)
             EditorGUILayout.HelpBox("当前 GPS-SLAM 训练器最多导出 300 万个高斯。", MessageType.Warning);
-        if (!PreviewMemory.CanStartMapping(out var commit, out var ram))
-            EditorGUILayout.HelpBox($"可用提交 {commit>>20} MiB，RAM {ram>>20} MiB。低于建议的 10 / 6 GiB 时继续运行并输出警告。", MessageType.Warning);
+        DrawMemory();
     }
 
     static void DrawSource(LiveGaussianSource input)

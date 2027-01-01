@@ -103,8 +103,7 @@ namespace RoomXR
         internal void StageLive(GaussianFrame data,Matrix4x4 placement){
             if(!IsLive || back==null || (LiveId==data.Session && data.Revision<=LiveFrame))
                 throw new InvalidOperationException("地图版本无效");
-            if(!PreviewMemory.Check("实时地图上传",data.Count*180L+GaussianSurfaceIndex.EstimateBytes(data.Count)))
-                throw new InvalidOperationException("内存不足，保留上一完整地图");
+            PreviewMemory.Check("实时地图上传",data.Count*180L+(pointInteraction?GaussianSurfaceIndex.EstimateBytes(data.Count):0));
             back.Prepare(data.Count);
             var min=data.Min;var max=data.Max;
             back.bounds.SetMinMax(new Vector3(min[0],min[1],min[2]),new Vector3(max[0],max[1],max[2]));

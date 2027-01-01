@@ -88,7 +88,11 @@ static class PreviewPolicyChecks
         Check(!PreviewPolicy.Enough(10*gb,gb,0),"physical exhaustion");
         Check(!PreviewPolicy.Enough(5*gb,5*gb,2*gb),"reserve plus upload");
         Check(PreviewPolicy.Enough(6*gb,4*gb,2*gb),"valid headroom");
-        Console.WriteLine("PASS memory guards");
+        Check(PreviewPolicy.MappingRecommended(10*gb,6*gb),"exact recommendation");
+        Check(!PreviewPolicy.MappingRecommended(10*gb-1,6*gb),"commit recommendation");
+        Check(!PreviewPolicy.MappingRecommended(10*gb,6*gb-1),"RAM recommendation");
+        Check(!PreviewPolicy.Enough(10*gb,6*gb,ulong.MaxValue),"overflow");
+        Console.WriteLine("PASS memory recommendations and warning boundaries");
         foreach(int count in new[]{500001,524287,524288,524289,750000,999999}){
             int blocks=(count+131071)/131072,span=(count+blocks-1)/blocks;
             int visited=0;

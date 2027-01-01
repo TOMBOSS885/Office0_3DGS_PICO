@@ -64,12 +64,13 @@ namespace RoomXR
 
         static void StartCheck(LiveGaussianSource.Source requested, LiveGaussianSource.Mapper algorithm = LiveGaussianSource.Mapper.Fusion)
         {
-            if (!Ready() || !PreviewMemory.CanStartMapping(out minCommit, out minRam))
+            if (!Ready())
             {
                 Debug.LogWarning("STREAM_CHECK preflight=blocked");
                 if (Application.isBatchMode) EditorApplication.Exit(2);
                 return;
             }
+            PreviewMemory.CheckMapping(out minCommit, out minRam);
             started = true;
             input = requested;
             mapper = algorithm;
@@ -146,10 +147,11 @@ namespace RoomXR
                 next = now + .012;
                 if (EditorApplication.isPlayingOrWillChangePlaymode || now > deadline)
                     throw new OperationCanceledException("Stream check cancelled or timed out");
-                PreviewMemory.Read(out var commit, out var ram);
-                PreviewMemory.Check("验证运行", 1L << 30);
-                minCommit = Math.Min(minCommit, commit);
-                minRam = Math.Min(minRam, ram);
+                if (PreviewMemory.ReadAndWarn("验证运行", 1L << 30, out var commit, out var ram))
+                {
+                    minCommit = Math.Min(minCommit, commit);
+                    minRam = Math.Min(minRam, ram);
+                }
                 session.Tick();
                 if (session.Error != null) throw new Exception(session.Error);
                 if (session.Partial != null) throw new InvalidDataException(session.Partial);

@@ -40,7 +40,8 @@ namespace RoomXR
             double time=EditorApplication.timeSinceStartup;
             if(time<nextCheck)return;
             nextCheck=time+.5;
-            if(time>=timeout || !PreviewMemory.Check("眼动验证"))EditorApplication.ExitPlaymode();
+            PreviewMemory.Check("眼动验证");
+            if(time>=timeout)EditorApplication.ExitPlaymode();
         }
         readonly int[] frames=new int[9],valid=new int[9],nearby=new int[9],still=new int[9],stillNear=new int[9];
         readonly Renderer[] targets=new Renderer[9];

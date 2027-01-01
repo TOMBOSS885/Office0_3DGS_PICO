@@ -10,8 +10,11 @@ namespace RoomXR
         public const int BlockSize=4096;
         public const int MaxCount=1<<22;
         public const ulong GiB=1UL<<30;
+        public const ulong MappingCommit = 10*GiB, MappingRam = 6*GiB;
+        public static bool MappingRecommended(ulong commit,ulong ram) =>
+            commit >= MappingCommit && ram >= MappingRam;
         public static bool Enough(ulong commit,ulong ram,ulong extra){
-            return commit>=4*GiB+extra && ram>=2*GiB+extra;
+            return commit>=4*GiB && ram>=2*GiB && commit-4*GiB>=extra && ram-2*GiB>=extra;
         }
         public static int Instances(int n)=>(n+BlockSize-1)/BlockSize;
         public static int LiveBlockEnd(int first,int span,int count)=>math.min(first+span,count);

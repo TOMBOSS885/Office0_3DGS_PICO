@@ -38,7 +38,6 @@ namespace RoomXR
         public string cameraSerial = "";
 
 #if UNITY_EDITOR_WIN
-        internal bool UsesLocalTrainer => source != Source.TcpServer && mapper == Mapper.GpsSlam;
         public string ModeName => source == Source.TcpServer ? "实时地图 · 外部 TCP" :
             (source == Source.RealSense ? "RealSense" : "Office0") + " · " +
             (mapper == Mapper.GpsSlam ? $"GPS-SLAM GPU / {gpsPreset}" :
@@ -51,8 +50,6 @@ namespace RoomXR
                 case Mapper.Fusion:
                     return LocalMapper.Fusion(sampleStride, voxelMm, source == Source.RealSense || estimatePose);
                 case Mapper.GpsSlam:
-                    if (!PreviewMemory.CanStartMapping(out var commit, out var ram))
-                        throw new InvalidOperationException($"GPS-SLAM 需要可用提交 10 GiB、RAM 6 GiB。当前 {commit>>20} / {ram>>20} MiB。");
                     return LocalMapper.GpsSlam(GpsRoot, gpsPreset.ToString().ToLowerInvariant(), gpsDevice, gpsBlocks, gpsFloatRgb);
                 default: throw new InvalidOperationException("未知建图算法，请重新选择。");
             }
@@ -172,17 +169,11 @@ namespace RoomXR
         }
 
         double checkAt;
-        double memoryWarningAt;
         void WatchMemory()
         {
             if (EditorApplication.timeSinceStartup < checkAt) return;
             checkAt = EditorApplication.timeSinceStartup + .5;
-            if (PreviewMemory.Read(out var commit, out var ram) && PreviewMemory.Enough(commit, ram, 256UL << 20))
-                return;
-            if(EditorApplication.timeSinceStartup >= memoryWarningAt){
-                memoryWarningAt=EditorApplication.timeSinceStartup+5;
-                Debug.LogWarning("LIVE_RX safety=low_memory warning_only");
-            }
+            PreviewMemory.Check("实时建图",256L << 20);
         }
 
         void LateUpdate()

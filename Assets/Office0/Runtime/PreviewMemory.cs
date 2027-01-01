@@ -1,8 +1,10 @@
 #if UNITY_EDITOR_WIN
 using System;
 using System.Runtime.InteropServices;
+using System.Threading;
 using UnityEditor;
 using UnityEngine;
+using Stopwatch = System.Diagnostics.Stopwatch;
 
 namespace RoomXR
 {
@@ -23,8 +25,7 @@ namespace RoomXR
         static extern bool GetPerformanceInfo(out PerformanceInfo info,uint size);
         static readonly uint InfoSize=(uint)Marshal.SizeOf<PerformanceInfo>();
         static double nextCheck;
-        static bool low;
-        static bool stopping;
+        static long nextWarning;
         public static bool Read(out ulong commit,out ulong ram)=>Read(out commit,out ram,out _,out _);
         public static bool Read(out ulong commit,out ulong ram,out ulong usedCommit,out ulong usedRam){
             commit=ram=usedCommit=usedRam=0;
@@ -42,15 +43,26 @@ namespace RoomXR
             return PreviewPolicy.Enough(commit,ram,extra);
         }
 
-        public static bool CanStartMapping(out ulong commit, out ulong ram)
+        // The Inspector reads the recommendation without emitting a warning on
+        // every repaint. Sampling is independent of permission to launch.
+        public static bool MappingRecommended(ulong commit, ulong ram) =>
+            PreviewPolicy.MappingRecommended(commit,ram);
+
+        static void Warn(string message)
         {
-            if(!Read(out commit,out ram)){
-                Debug.LogWarning("无法读取 Windows 内存状态，继续运行并由系统处理实际分配失败。");
-                return true;
-            }
-            if(commit < 10*GiB || ram < 6*GiB)
-                Debug.LogWarning($"3DGS 内存余量较低，继续运行。提交 {commit/(double)GiB:F1} GiB，RAM {ram/(double)GiB:F1} GiB，建议至少 10 / 6 GiB。");
-            return true;
+            // Both the GSP thread and the Unity thread may report pressure.
+            long now = Stopwatch.GetTimestamp(), previous = Interlocked.Read(ref nextWarning);
+            if (now >= previous &&
+                Interlocked.CompareExchange(ref nextWarning, now + 5*Stopwatch.Frequency, previous) == previous)
+                Debug.LogWarning(message);
+        }
+
+        public static void CheckMapping(out ulong commit, out ulong ram)
+        {
+            if(!Read(out commit,out ram))
+                Warn("无法读取 Windows 内存状态，继续运行。");
+            else if(!MappingRecommended(commit,ram))
+                Warn($"3DGS 内存余量较低，继续运行。提交 {commit/(double)GiB:F1} GiB，RAM {ram/(double)GiB:F1} GiB，建议至少 10 / 6 GiB。");
         }
 
         internal static void RetireIdleWorkers()
@@ -69,14 +81,17 @@ namespace RoomXR
                 Debug.Log($"LIVE_MEMORY before={before>>20} after={after>>20} workersRestored={AssetDatabase.DesiredWorkerCount==desired}");
         }
 
-        public static bool Check(string phase,long extraBytes=0){
-            if(!Read(out ulong commit,out ulong ram)){
-                Debug.LogWarning($"无法读取 Windows 内存状态，继续{phase}。");
-                return true;
+        public static void Check(string phase,long extraBytes=0) =>
+            ReadAndWarn(phase,extraBytes,out _,out _);
+
+        public static bool ReadAndWarn(string phase,long extraBytes,out ulong commit,out ulong ram){
+            if(!Read(out commit,out ram)){
+                Warn($"无法读取 Windows 内存状态，继续{phase}。");
+                return false;
             }
-            if(Enough(commit,ram,(ulong)Math.Max(0,extraBytes)))return true;
-            Debug.LogWarning($"3DGS 内存余量较低，继续{phase}。提交 {commit/(double)GiB:F1} GiB，RAM {ram/(double)GiB:F1} GiB。");
-            return true;
+            if(!Enough(commit,ram,(ulong)Math.Max(0,extraBytes)))
+                Warn($"3DGS 内存余量较低，继续{phase}。提交 {commit/(double)GiB:F1} GiB，RAM {ram/(double)GiB:F1} GiB。");
+            return true; // Indicates a successful reading, regardless of available memory.
         }
 
         [InitializeOnLoadMethod]
@@ -86,7 +101,6 @@ namespace RoomXR
             EditorApplication.playModeStateChanged+=OnPlayState;
         }
         static void OnPlayState(PlayModeStateChange state){
-            if(state==PlayModeStateChange.EnteredEditMode){stopping=false;return;}
             if(state!=PlayModeStateChange.ExitingEditMode)return;
             var viewer=UnityEngine.Object.FindFirstObjectByType<GaussianViewer>();
             bool live=LiveGaussianSource.Selected(viewer) && !UsbGazeCheck.Requested;
@@ -103,38 +117,32 @@ namespace RoomXR
                     return;
                 }
                 // Undo can restore the limit before the next ExecuteAlways update.
-                // The normal memory gate must see the model that will enter Play.
+                // Estimate the actual model that will enter Play.
                 if(!viewer.mobilePass && viewer.TryGetComponent<StaticGaussianSource>(out var source) &&
                     source.model && !viewer.cloud)source.ApplySettings();
             }
             if(!viewer.cloud && !live)return;
             long bytes=live?1L<<29:(long)viewer.cloud.Count*(viewer.cloud.Words*4+16);
             viewer.ReleaseEditView();
-            // Before a large preview, let Unity retire idle import workers
-            // if headroom is close to the existing Play gate. Never kill a
-            // process, run this inside XR frames or change saved settings.
-            bool training = live && viewer.GetComponent<LiveGaussianSource>().UsesLocalTrainer;
-            if ((training && !CanStartMapping(out _, out _)) ||
-                ((live || viewer.cloud.Count>=500000) && Read(out var before,out var free) &&
-                 !Enough(before,free,(ulong)(2*bytes)+GiB+(GiB>>1))))
+            // Preserve the existing pre-Play cleanup for large previews.
+            if ((live || viewer.cloud.Count>=500000) && Read(out var before,out var free) &&
+                 !Enough(before,free,(ulong)(2*bytes)+GiB+(GiB>>1)))
                 RetireIdleWorkers();
             if(Read(out var commit,out var ram) && !Enough(commit,ram,(ulong)(2*bytes)+GiB)){
                 // Reclaim unused editor assets before keeping the same Play
                 // safety margin. Never force a collection during XR frames.
                 EditorUtility.UnloadUnusedAssetsImmediate();
             }
-            CanStartMapping(out _, out _);
+            CheckMapping(out _, out _);
             Check("播放",2*bytes+(long)GiB);
         }
 
-        public static bool CanRender(GaussianViewer viewer){
-            if(stopping)return false;
+        public static void MonitorRender(){
             double now=EditorApplication.timeSinceStartup;
             if(now>=nextCheck){
                 nextCheck=now+.5;
-                low=!Check("渲染");
+                Check("渲染");
             }
-            return true;
         }
     }
 }

@@ -26,14 +26,7 @@ namespace RoomXR
             var viewer = Object.FindFirstObjectByType<GaussianViewer>();
             if (EditorApplication.isPlayingOrWillChangePlaymode || EditorApplication.isCompiling || !viewer ||
                 (!LiveGaussianSource.Selected(viewer) && !(StaticGaussianSource.Selected(viewer) && viewer.cloud))) return;
-            if (LiveGaussianSource.Selected(viewer) && viewer.GetComponent<LiveGaussianSource>().UsesLocalTrainer &&
-                !PreviewMemory.CanStartMapping(out _, out _))
-                PreviewMemory.RetireIdleWorkers();
-            if (!PreviewMemory.CanStartMapping(out _, out _))
-            {
-                Debug.LogWarning("桌面验证的内存余量低于建议值，继续运行并输出警告。");
-                return;
-            }
+            // The common ExitingEditMode hook reports memory for both preview modes.
             SessionState.SetBool(Key, true);
             EditorApplication.EnterPlaymode();
         }
