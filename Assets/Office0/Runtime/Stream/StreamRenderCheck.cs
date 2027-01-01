@@ -145,7 +145,7 @@ namespace RoomXR
                 if (now < next) return;
                 next = now + .012;
                 if (EditorApplication.isPlayingOrWillChangePlaymode || now > deadline)
-                    throw new OperationCanceledException("Stream check cancelled, timed out or memory low");
+                    throw new OperationCanceledException("Stream check cancelled or timed out");
                 PreviewMemory.Read(out var commit, out var ram);
                 PreviewMemory.Check("验证运行", 1L << 30);
                 minCommit = Math.Min(minCommit, commit);
@@ -167,18 +167,15 @@ namespace RoomXR
                     }
                 }
                 if (!session.Finished) return;
-                if (!session.VideoClosed)
+                var video = session.VideoResult;
+                if (video == null)
                 {
                     if (videoDeadline == 0) videoDeadline = now + 5;
                     if (now < videoDeadline) return;
                     throw new InvalidDataException($"RGB-D preview did not close at the end of the session. {session.CameraStatus}");
                 }
-                if (session.LastVideoFrame < 0 || (ulong)session.LastVideoFrame != session.AppliedSourceFrame)
-                {
-                    if (videoDeadline == 0) videoDeadline = now + 1;
-                    if (now < videoDeadline) return;
-                    throw new InvalidDataException($"RGB-D frame {session.LastVideoFrame} differs from map source {session.AppliedSourceFrame}. {session.CameraStatus}");
-                }
+                if (!video.Matches(viewer.LiveId, session.AppliedSourceFrame, session.AppliedSourceUs))
+                    throw new InvalidDataException($"RGB-D {video.Outcome} session={video.Session} frame={video.Frame} timestampUs={video.TimestampUs}, expected session={viewer.LiveId} frame={session.AppliedSourceFrame} timestampUs={session.AppliedSourceUs}.");
                 Finish();
             }
             catch (Exception e) { Failed(e); }
@@ -206,7 +203,7 @@ namespace RoomXR
             if ((input != LiveGaussianSource.Source.TcpServer && session.AppliedSourceFrame != Frames-1) ||
                 session.DrawnVersion != viewer.LiveFrame)
                 throw new InvalidDataException($"Last map uses frame {session.AppliedSourceFrame}, expected {Frames-1}. Check tracking and depth in sender.log.");
-            int videoFrame = session.LastVideoFrame;
+            var videoFrame = session.VideoResult.Frame;
             int revision = viewer.LiveFrame, visible = viewer.VisibleCount, count = viewer.cloud.Count;
             var surface = viewer.GetSurface();
             bool hit = surface != null && surface.Ready && surface.Cast(new Ray(cam.transform.position,cam.transform.forward),

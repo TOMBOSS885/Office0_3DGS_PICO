@@ -12,7 +12,7 @@ try {
     & $dotnet $compiler /nologo /target:exe /warnaserror+ /optimize+ /nostdlib /define:UNITY_EDITOR_WIN `
         "/out:$exe" "/r:$framework\mscorlib.dll" "/r:$framework\System.dll" "/r:$framework\System.Core.dll" `
         "/r:$framework\Facades\netstandard.dll" "$runtime\GaussianProtocol.cs" "$runtime\GaussianReceiver.cs" `
-        "$PSScriptRoot\GaussianStream\tests\csharp\ReceiverTests.cs"
+        "$runtime\RgbdCompletion.cs" "$PSScriptRoot\GaussianStream\tests\csharp\ReceiverTests.cs"
     if ($LASTEXITCODE) { throw 'GSP1 test compilation failed' }
     & $mono $exe
     if ($LASTEXITCODE) { throw 'GSP1 receiver tests failed' }

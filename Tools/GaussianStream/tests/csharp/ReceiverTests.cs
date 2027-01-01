@@ -632,6 +632,7 @@ internal static class ReceiverTests
         s.Send(Packet(A, 1, 1, 0, (1, 2, 1)));
         s.Send(Packet(A, 3, 1));
         s.Until(() => s.Rx.Complete, "first map after camera timeout");
+        Check(s.Rx.FinalSourceFrame == ulong.MaxValue, "GSP1 has no source ID");
         var first = s.Take();
         Check(first.Session == s.Rx.VideoSession && first.Count == 2, "image/map session mismatch");
         s.Rx.Recycle(first);
@@ -740,16 +741,33 @@ internal static class ReceiverTests
         peer.Send(V2(Packet(A, 3, 9, 1), 9));
         var final = peer.Take();
         peer.Until(() => peer.Rx.Complete, "GSP2 complete");
+        Check(peer.Rx.FinalSourceFrame == final.SourceFrame && peer.Rx.FinalSourceFrame == 1234,
+              "final preview target after reconnect");
         Check(peer.Rx.Partial && final.Revision == 9 && final.Count == 1 && final.Centers[0] == 71 && peer.Rx.Received == 3,
               "GSP2 reconnect final");
         peer.Rx.Recycle(final);
         Console.WriteLine("PASS GSP2 mixed DC/SH2 exact bytes, cleared reuse, source time, malformed sizes, cumulative edits, stale and reconnect");
     }
 
+    static void VideoCompletion()
+    {
+        const ulong id = 4_294_967_296UL;
+        string info = $"CLOSED shown=5 last={id} session={A} timestampUs=123 result=";
+        var result = RgbdCompletion.Parse(info + "drained");
+        Check(result.Matches(A, id, 123), "64-bit source id");
+        Check(!result.Matches(B, id, 123) && !result.Matches(A, id, 122) &&
+              !result.Matches(A, id-1, 123), "wrong preview identity");
+        foreach (var line in new[] {info+"timeout",info+"cancelled","CLOSED shown=5 last=47",
+                     $"CLOSED last=-1 session={A} timestampUs=123 result=drained"})
+            Check(!RgbdCompletion.Parse(line).Matches(A,id,123), "spurious preview completion");
+        Console.WriteLine("PASS video receipt, source frame, clock, session, timeout and manual close");
+    }
+
     static int Main()
     {
         try
         {
+            VideoCompletion();
             DecodeCases();
             ConfiguredLimit();
             CompactCases();

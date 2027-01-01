@@ -84,7 +84,7 @@ internal sealed class LiveSourceInspector : Editor
                     if (GUILayout.Button(input.Paused ? "恢复显示  P" : "暂停显示  P")) input.TogglePause();
                 if (GUILayout.Button("收发日志") && Directory.Exists(input.Folder))
                     EditorUtility.RevealInFinder(input.Folder);
-                if (input.showRgbd && input.CanPause && GUILayout.Button("重开原始画面"))
+                if (input.showRgbd && input.CanReopenPreview && GUILayout.Button("重开原始画面"))
                     input.ReopenPreview();
             }
             return;

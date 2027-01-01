@@ -10,12 +10,8 @@ from unittest.mock import patch
 import numpy as np
 from PIL import Image
 
-if __package__:
-    from app import rgbd_preview as preview
-    from app.rgbd_stream import RgbdFrame, RgbdServer
-else:
-    from app import rgbd_preview as preview
-    from app.rgbd_stream import RgbdFrame, RgbdServer
+from app import rgbd_preview as preview
+from app.rgbd_stream import RgbdFrame, RgbdServer
 
 
 def pair(depth=2100):
@@ -33,21 +29,55 @@ def encode(image, fmt):
 
 
 class PreviewTests(unittest.TestCase):
-    def test_complete_stops_the_preview_monitor(self):
-        class Raw:
-            def readline(self, _):
-                if self.done:
+    def test_complete_waits_for_display_but_eof_and_stop_cancel(self):
+        for line in (b"complete 47\n", b"complete\n", b"stop\n", b""):
+            feed = preview.PreviewFeed("localhost", 0, uuid.uuid4(), 1)
+            feed.last_id = 47
+            with patch.object(preview.sys, "stdin") as stdin:
+                def eof(_):
+                    self.assertFalse(feed.stop.is_set())
+                    self.assertTrue(feed.complete.is_set())
+                    self.assertIsNone(feed.result(41, feed.deadline - 1))
+                    self.assertEqual(feed.result(47, feed.deadline - 1), "drained")
                     return b""
-                self.done = True
-                return b"complete\n"
-            done = False
-        class Stdin:
-            buffer = type("Buffer", (), {"raw": Raw()})()
-        feed = type("Feed", (), {"complete": threading.Event(), "stop": threading.Event()})()
-        with patch.object(preview.sys, "stdin", Stdin()):
-            preview.monitor_stdin(feed)
-        self.assertTrue(feed.complete.is_set())
-        self.assertTrue(feed.stop.is_set())
+                stdin.buffer.raw.readline.side_effect = [line, b""]
+                if line.startswith(b"complete"):
+                    commands = iter((line, None))
+                    stdin.buffer.raw.readline.side_effect = lambda n: next(commands) or eof(n)
+                preview.monitor_stdin(feed)
+            self.assertTrue(feed.stop.is_set())
+            self.assertEqual(feed.complete.is_set(), line.startswith(b"complete"))
+
+    def test_last_frame_arrives_after_map_complete(self):
+        feed = preview.PreviewFeed("localhost", 0, uuid.uuid4(), 1)
+        feed.last_id = 41
+        feed.finish(47)
+        self.assertIsNone(feed.result(41, feed.deadline - 1))
+        feed.last_id = 47
+        self.assertIsNone(feed.result(41, feed.deadline - .1))
+        self.assertEqual(feed.result(41, feed.deadline), "timeout")
+        self.assertEqual(feed.result(47, feed.deadline), "drained")
+
+    def test_finish_wakes_slow_decoder_without_dropping_the_last_pair(self):
+        sid = uuid.uuid4()
+        feed = preview.PreviewFeed("localhost", 0, sid, 1)
+        rgb, z = pair()
+        jpg, png = encode(rgb, "JPEG"), encode(z, "PNG")
+        worker = threading.Thread(target=feed.decode, daemon=True)
+        worker.start()
+        try:
+            for number in (41, 47):
+                feed.last_id = number
+                feed.pending.put((RgbdFrame(sid, number, number*1000, 3, jpg, png, 1000), 0))
+                if number == 41:
+                    self.assertEqual(feed.frames.get(timeout=1)[0], 41)
+            feed.finish(47)
+            self.assertEqual(feed.frames.get(timeout=.6)[:3], (47, 3, 47000))
+        finally:
+            feed.stop.set()
+            worker.join(timeout=1)
+        self.assertFalse(worker.is_alive())
+
     def test_depth_conversion_palette_and_scale(self):
         rgb, z = pair()
         frame = RgbdFrame(uuid.uuid4(), 11, 0, 3, encode(rgb, "JPEG"), encode(z, "PNG"), 1000)

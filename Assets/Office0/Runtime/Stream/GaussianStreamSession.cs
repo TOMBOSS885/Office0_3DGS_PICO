@@ -20,7 +20,7 @@ namespace RoomXR
         RgbdPreview preview;
         string previewIssue, summary;
         string appliedSource;
-        double finishVideoAt;
+        double stopServerAt;
         GaussianReceiver receiver;
         GaussianFrame pending;
         MapPlacement placement;
@@ -33,15 +33,16 @@ namespace RoomXR
 
         public string Folder => log?.Folder;
         public string CameraStatus => preview?.Status ?? previewIssue ?? "已关闭";
+        public bool CanReopenPreview => preview?.CanReopen == true;
         public string Summary => summary ?? $"已应用 {applied}  ·  已绘制 {drawn}  ·  合并 {(receiver?.Coalesced ?? 0)+superseded}  ·  {(receiver?.Bytes ?? 0)/1048576d:F1} MiB";
         public void ReopenPreview() => UpdateVideo(true);
         public string Progress => server?.Progress;
         string partial;
         public string Partial => server?.Partial ?? partial;
         public int DrawnVersion { get; private set; }
-        internal int LastVideoFrame => preview?.LastShown ?? -1;
+        internal RgbdCompletion VideoResult => preview?.Result;
         internal ulong AppliedSourceFrame { get; private set; } = ulong.MaxValue;
-        internal bool VideoClosed => preview == null || preview.Closed;
+        internal ulong AppliedSourceUs { get; private set; } = ulong.MaxValue;
         public bool Paused { get; private set; }
         public bool Finished { get; private set; }
         public string Error { get; private set; }
@@ -112,13 +113,17 @@ namespace RoomXR
             try
             {
                 preview?.Update(server, receiver?.VideoSession, reopen);
-                if ((Finished || receiver?.Complete == true) && finishVideoAt == 0)
-                    finishVideoAt = Now + (preview == null ? 0 : 1250);
-                if (finishVideoAt > 0 && Now >= finishVideoAt)
+                if (stopServerAt == 0 && (Finished || receiver?.Complete == true))
                 {
-                    preview?.Complete();
+                    preview?.Complete(receiver?.FinalSourceFrame ?? AppliedSourceFrame);
+                    stopServerAt = Now + 4000;
+                }
+                // Leave the video server available during a bounded drain.
+                // Poll without blocking the render thread on a window or socket.
+                if (stopServerAt > 0 && (preview == null || preview.Result != null || Now >= stopServerAt))
+                {
                     server?.RequestStop();
-                    finishVideoAt = -1;
+                    stopServerAt = -1;
                 }
             }
             catch (Exception e) { VideoFailed(e); }
@@ -189,6 +194,7 @@ namespace RoomXR
                         if (newMap) { rig.Place(placement.Spawn); DrawnVersion = 0; }
                         readyAt = pending.ReadyMs;
                         AppliedSourceFrame = pending.SourceFrame;
+                        AppliedSourceUs = pending.SourceUs;
                         appliedSource = $"session={pending.Session} " + GaussianProtocol.Trace(pending.SourceFrame, pending.SourceUs);
                         applied++;
                         uploaded += viewer.UploadedPoints;

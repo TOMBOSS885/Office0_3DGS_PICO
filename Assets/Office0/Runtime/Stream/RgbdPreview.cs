@@ -14,17 +14,17 @@ namespace RoomXR
         readonly int configuredPort, fps;
         readonly bool local, office;
         readonly StreamLog log;
+        readonly object reportGate = new object();
         Process process;
         string startedFor;
         volatile string state;
-        volatile int lastShown = -1;
-        volatile bool closed;
+        volatile RgbdCompletion result;
         bool attempted, complete;
         double nextPoll;
 
         public string Status => state;
-        internal int LastShown => lastShown;
-        internal bool Closed => closed;
+        public bool CanReopen => attempted && !complete && process == null;
+        internal RgbdCompletion Result => result;
 
         public RgbdPreview(LiveGaussianSource input, string root, StreamLog log)
         {
@@ -65,11 +65,9 @@ namespace RoomXR
             {
                 Close();
                 startedFor = session;
-                lastShown = -1;
-                closed = false;
                 attempted = false;
             }
-            if (attempted && GaussianProtocol.NowMs >= nextPoll)
+            if (attempted && (reopen || GaussianProtocol.NowMs >= nextPoll))
             {
                 nextPoll = GaussianProtocol.NowMs + 500;
                 if (process != null && process.HasExited)
@@ -94,7 +92,11 @@ namespace RoomXR
             };
             info.EnvironmentVariables["OPENBLAS_NUM_THREADS"] = "1";
             info.EnvironmentVariables["OMP_NUM_THREADS"] = "1";
-            process = new Process { StartInfo = info };
+            lock (reportGate)
+            {
+                result = null;
+                process = new Process { StartInfo = info };
+            }
             process.OutputDataReceived += Output;
             process.ErrorDataReceived += (_, e) => { if (e.Data != null) log.Video("stderr " + e.Data); };
             Report($"正在连接 {host}:{port}");
@@ -105,28 +107,34 @@ namespace RoomXR
 
         void Output(object sender, DataReceivedEventArgs e)
         {
-            if (e.Data == null || sender != process) return;
-            string line = e.Data;
-            if (line.StartsWith("FRAME id=", StringComparison.Ordinal))
+            if (e.Data == null) return;
+            lock (reportGate)
             {
-                int end = line.IndexOf(' ', 9);
-                if (end > 9 && int.TryParse(line.AsSpan(9, end-9), out int frameId)) lastShown = frameId;
+                // Ignore delayed output after a reopen, even within the same session.
+                if (sender != process) return;
+                RecordLine(e.Data);
             }
+        }
+
+        void RecordLine(string line)
+        {
             if (line.StartsWith("CLOSED ", StringComparison.Ordinal))
             {
-                foreach (var field in line.Split(' '))
+                var receipt = RgbdCompletion.Parse(line);
+                state = receipt.Outcome switch
                 {
-                    if (!field.StartsWith("last=", StringComparison.Ordinal)) continue;
-                    if (int.TryParse(field.Substring(5), out var finalFrame)) lastShown = finalFrame;
-                }
-                closed = true;
+                    "drained" => $"预览正常结束，最后显示帧 {receipt.Frame}",
+                    "timeout" => $"预览末帧等待超时，最后显示帧 {receipt.Frame?.ToString() ?? "无"}",
+                    _ => "已关窗"
+                };
+                result = receipt;
             }
             if (line.StartsWith("STATE ", StringComparison.Ordinal)) state = line.Substring(6);
             else if (line.StartsWith("WAIT ", StringComparison.Ordinal)) state = line.Substring(5);
             log.Video(line);
         }
 
-        public void Complete()
+        public void Complete(ulong target)
         {
             if (complete) return;
             complete = true;
@@ -134,7 +142,7 @@ namespace RoomXR
             {
                 if (process != null && !process.HasExited)
                 {
-                    process.StandardInput.WriteLine("complete");
+                    process.StandardInput.WriteLine(target == ulong.MaxValue ? "complete" : $"complete {target}");
                     process.StandardInput.Flush();
                 }
             }
@@ -155,7 +163,11 @@ namespace RoomXR
             }
             catch (InvalidOperationException) { }
             catch (System.ComponentModel.Win32Exception e) { log.Video("WAIT " + e.Message); }
-            finally { process = null; child.Dispose(); }
+            finally
+            {
+                lock (reportGate) process = null;
+                child.Dispose();
+            }
         }
 
         public void Dispose() => Close();

@@ -109,6 +109,7 @@ namespace RoomXR
         public bool Paused => session?.Paused ?? false;
         public bool CanPause => session != null && !session.Finished && session.Error == null;
         public string CameraStatus => session?.CameraStatus ?? "尚未启动";
+        public bool CanReopenPreview => CanPause && session.CanReopenPreview;
         public string InputProgress => session?.Progress;
         public bool Finished => session?.Finished ?? false;
         public bool Failed => session?.Error != null;

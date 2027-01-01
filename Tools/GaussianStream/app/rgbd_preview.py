@@ -57,9 +57,11 @@ def decode_pair(frame, size):
 def replace_latest(q, item):
     try:
         q.get_nowait()
+        replaced = True
     except queue.Empty:
-        pass
+        replaced = False
     q.put_nowait(item)
+    return replaced
 
 
 class PreviewFeed:
@@ -70,18 +72,37 @@ class PreviewFeed:
         self.period = 1 / fps
         self.stop = threading.Event()
         self.complete = threading.Event()
+        self.target = None
+        self.deadline = 0.
         self.pending = queue.Queue(maxsize=1)
         self.frames = queue.Queue(maxsize=1)
         self.status = "正在连接"
         self.size = (420, 238)
         self.received = 0
         self.discarded = 0
+        self.skipped_display = 0
+        self.decode_errors = 0
         self.last_id = -1
         self.bytes = 0
 
+    def finish(self, target=None):
+        """Only the Tk consumer acknowledges a normal end. Stop/EOF still cancel."""
+        if not self.complete.is_set():
+            self.target = target
+            self.deadline = time.monotonic() + 2.5
+            self.complete.set()
+
+    def result(self, shown_id, now):
+        if not self.complete.is_set():
+            return None
+        if shown_id >= 0 and shown_id == self.last_id:
+            if self.target is None or shown_id >= self.target:
+                return "drained"
+        return "timeout" if now >= self.deadline else None
+
     def receive(self):
         previous = ""
-        while not self.stop.is_set() and not self.complete.is_set():
+        while not self.stop.is_set():
             try:
                 with socket.create_connection(self.address, timeout=2) as sock:
                     sock.settimeout(4)
@@ -97,13 +118,12 @@ class PreviewFeed:
                             continue
                         self.last_id = frame.frame_id
                         self.received += 1
-                        if self.pending.full():
+                        if replace_latest(self.pending, (frame, now)):
                             self.discarded += 1
-                        replace_latest(self.pending, (frame, now))
                         self.status = "正在接收"
                         previous = ""
             except (OSError, EOFError, ValueError, Image.DecompressionBombError, SyntaxError) as exc:
-                if self.complete.is_set() or self.stop.is_set():
+                if self.stop.is_set():
                     break
                 if isinstance(exc, ValueError):
                     self.status = "会话不匹配，等待重连" if "会话" in str(exc) else "图像无效，等待重连"
@@ -124,21 +144,26 @@ class PreviewFeed:
             try:
                 pair = decode_pair(frame, self.size)
             except (OSError, ValueError, Image.DecompressionBombError, SyntaxError):
-                self.discarded += 1
+                self.decode_errors += 1
                 self.status = "图像解码失败"
                 continue
-            replace_latest(self.frames, (frame.frame_id, frame.revision, frame.timestamp_us, now, pair))
-            self.stop.wait(max(0, self.period - (time.monotonic() - start)))
+            if replace_latest(self.frames, (frame.frame_id, frame.revision, frame.timestamp_us, now, pair)):
+                self.skipped_display += 1
+            # Wake the decoder early for the last pending pair, even at 1 Hz.
+            if not self.complete.is_set():
+                self.complete.wait(max(0, self.period - (time.monotonic() - start)))
 
 
 def monitor_stdin(feed):
     # Closing Unity, exiting Play or reloading assemblies closes this pipe.
     try:
         while line := sys.stdin.buffer.raw.readline(128):
-            if line.strip() == b"complete":
-                feed.complete.set()
-                feed.stop.set()
-            elif line.strip() == b"stop":
+            command = line.strip()
+            if command == b"complete":
+                feed.finish()
+            elif command.startswith(b"complete ") and command[9:].isdigit():
+                feed.finish(int(command[9:]))
+            elif command == b"stop":
                 break
     except OSError:
         pass
@@ -268,9 +293,10 @@ def show(args, feed):
     display_fps = 0.
     current = None
     size = None
+    result = "cancelled"
 
     def tick():
-        nonlocal shown, last, report, previous_shown, display_fps, current, size, reported_rev, last_reported_id
+        nonlocal shown, last, report, previous_shown, display_fps, current, size, reported_rev, last_reported_id, result
         if feed.stop.is_set():
             root.destroy()
             return
@@ -304,8 +330,14 @@ def show(args, feed):
             version = f"v{rev}" if rev else "未关联版本"
             detail.configure(text=f"帧 {frame_id:,}    {wh[0]} × {wh[1]}    {display_fps:.1f} FPS    {version}")
             center.configure(text=f"中心深度  {distance:.2f} m" if distance > 0 else "中心深度无效")
+        outcome = feed.result(current[0] if current else -1, now)
+        if outcome:
+            result = outcome
+            feed.stop.set()
+            root.after_idle(root.destroy)
+            return
         if feed.complete.is_set():
-            state, color = ("已结束 · 保留末图" if shown else "结束时未收到画面"), SOFT
+            state, color = "正在等待最后一帧", SOFT
         elif shown and now-last < 1.6 and feed.status == "正在接收":
             state, color = "●   视频在线", ACCENT
         else:
@@ -320,7 +352,9 @@ def show(args, feed):
     tick()
     root.mainloop()
     print(f"CLOSED shown={shown} last={current[0] if current else -1} received={feed.received} "
-          f"discarded={feed.discarded} bytes={feed.bytes}",flush=True)
+          f"discarded={feed.discarded + feed.decode_errors + feed.skipped_display} bytes={feed.bytes} "
+          f"session={feed.session.hex} timestampUs={current[2] if current else -1} "
+          f"result={result} decodeErrors={feed.decode_errors} skippedDisplay={feed.skipped_display}", flush=True)
 
 
 def main():

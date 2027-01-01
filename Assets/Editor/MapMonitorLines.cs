@@ -40,7 +40,13 @@ internal static class MapMonitorLines
                 body.Contains("无效") || body.Contains("不匹配") || body.Contains("未发现") || body.Contains("停更") ? "WAIT" : "INFO",
                 "[原始画面] " + body.Substring(6));
             if (body.StartsWith("WAIT ")) return ("WAIT", "[原始画面] " + body.Substring(5));
-            if (body.StartsWith("CLOSED ")) return ("INFO", $"[原始画面] 已关闭   显示 {Count(line,"shown")} 帧");
+            if (body.StartsWith("CLOSED "))
+            {
+                bool timedOut = V("result") == "timeout";
+                string last = V("last") == "-1" ? "无" : V("last");
+                return (timedOut ? "WAIT" : "INFO",
+                    $"[原始画面] {(timedOut ? "等待超时" : "已关闭")}   收到 {Count(line,"received")}   显示 {Count(line,"shown")}   末帧 {last}");
+            }
             return default;
         }
         if (line.StartsWith("LIVE_TX "))

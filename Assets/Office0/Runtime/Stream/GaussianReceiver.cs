@@ -43,6 +43,9 @@ namespace RoomXR
         public int Coalesced => coalesced;
         public long Bytes => protocol.Bytes;
         public bool Complete => complete;
+        // Written before the volatile completion flag. The last *received*
+        // source can be ahead of the visible map during pause or GPU upload.
+        public ulong FinalSourceFrame { get; private set; } = ulong.MaxValue;
         public bool Partial => partial;
 
         public GaussianReceiver(string host, int port, int maxPoints, Func<long, bool> canAllocate, Action<string> log)
@@ -184,6 +187,7 @@ namespace RoomXR
                         if (stopping || error != null) return;
                         if (finished && !pending)
                         {
+                            FinalSourceFrame = latest.Header.SourceFrame;
                             latest = null;
                             scratch = null;
                             status = "接收完成";
