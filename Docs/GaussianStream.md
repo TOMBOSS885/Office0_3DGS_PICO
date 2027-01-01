@@ -153,7 +153,25 @@ py -3.12 -c "import numpy,PIL,tkinter; print(tkinter.TkVersion)"
 
 ## 更换建图算法
 
-如果要直接利用服务端三种帧源，在 `map_server.MAPPERS` 注册新类。`options(parser)` 声明独立参数，`configure(args)` 校验参数并声明位姿来源，自行跟踪使用 `args.tracking = "internal"`。构造函数接收 `(source, state, video, args)`，`run(source, fps, stop)` 逐帧消费，依据 `source.calibration` 初始化算法。使用已有 `TrainerBridge` 或 `MapState` 发布，有限流成功结束时调用 `state.finish()`，提前中断且已有可用地图时调用 `state.finish(partial=True)`。相机、监听器由外层统一关闭。Unity 通过 TCP 接收无需改动。若要在本机下拉框也列出新算法，再在 LiveGaussianSource、LocalMapper 和 LiveSourceInspector 增加对应选项。
+### 本机注册或外部 TCP
+
+**已有独立建图程序**时，直接用下方的导出回调，在 Unity 选择“连接发送端 · TCP”。如果算法需要自定义启动参数、不同 Python 环境或在另一台电脑训练，也可以独立启动服务。无需修改 Unity 或让两个进程同时打开相机。
+
+**复用本项目的 Office0、USB、机载中继输入**时，按以下方式注册一个 Python 后端。内置参考实现是 `app/fusion_mapper.py` 和 `app/gpsslam_mapper.py`。
+
+1. 在 `app/` 下新增模块，按下表实现接口。在 `app/map_server.py` 中导入类并加入 `MAPPERS`，例如 `MAPPERS["my_mapper"] = MyMapper`。名称区分大小写，首字符为英文字母，其余可含英文字母、数字、下划线和短横线。示例名仅供说明。
+2. 从服务目录运行 `python map_server.py --mapper my_mapper --help`。只有公共参数和所选算法的专用参数可用。不同后端可以有同名专用参数，各自设置默认值。未注册的名称或混用其他算法的参数会报错。
+3. 在 **Live Gaussian Source** 选择本机 Office0 或 RealSense，建图算法选 **其他 · 已注册算法**，填入 `my_mapper`。运行时 Unity 只传注册名和公共选项，如数据源、输入帧数、帧率、发布间隔和上限。请给算法专用参数提供默认值，额外依赖安装到所选 Python 环境。内置的 fusion、gpsslam 仍直接使用各自面板。
+4. 新增算法后重新打包建图服务。Unity 的 TCP 接收、上传、渲染、选点都无需修改。
+
+| 后端入口 | 职责 |
+|---|---|
+| `options(parser)` | 静态方法，注册算法专用参数。通用参数由服务提供。重型依赖在真正使用时导入 |
+| `configure(args)` | 静态方法，检查参数并设置 `args.tracking`。可选 `dataset`（仅 Office0 提供位姿）、`odometry`（后端调用里程计）或 `internal`（后端自行跟踪） |
+| `__init__(source, state, video, args)` | 从 `source.calibration` 取内参和每米深度单位。使用已有 `state` 和可为空的 `video`，共享同一会话 |
+| `run(source, fps, stop)` | 读取 `source.read()`，按上限节流，响应停止事件。有限输入用 `getattr(source, "total", args.frames)` 取长度，0 表示连续。通过 `TrainerBridge` 或 `MapState` 发布。有效末图调用 `state.finish()`，提前中断且已有地图用 `state.finish(partial=True)`。相机和监听器由服务关闭 |
+
+本机算法可选用 Python logging 的 INFO 级别输出 `mapper_progress done=24 total=live rev=4 fps=11.2 inputGaps=0 tracking=ok`。有限流的 total 填总帧数，失跟时用 `tracking=lost`。Inspector 和日志窗口共用 `MapperProgress` 解析。TCP 客户端按协议判断进度和结束，不依赖发送端的文字日志。
 
 **算法只需提供相机帧和高斯更新。** 输入回调用 `bridge.on_input(step, frame)`。地图回调按算法的输出类型，选择下表中的一种。两者不必同频。Unity 保持「连接发送端 · TCP」，接口不启动训练器，不打开相机，不依赖工作台。
 
@@ -170,9 +188,9 @@ py -3.12 -c "import numpy,PIL,tkinter; print(tkinter.TkVersion)"
 下例由现有建图程序持有相机和训练状态。将 `on_input`、`on_map` 注册到自己的采集和导出回调。已有自己的命令行、线程模型或任务调度时，可直接复用它们。地址、端口、内参、出生点、上限和结束时机由调用方提供。若训练器已打开 USB 相机，不要再启动 map_server.py 打开同一设备。
 
 ```python
-from gaussian_stream import MapState, StreamServer, pack_covariance
-from rgbd_stream import RgbdServer
-from trainer_bridge import TrainerBridge
+from app.gaussian_stream import MapState, StreamServer, pack_covariance
+from app.rgbd_stream import RgbdServer
+from app.trainer_bridge import TrainerBridge
 
 def expose(bind, map_port, video_port, pose, calibration, point_limit, run, shutdown):
     state = MapState(pose, max_points=point_limit)
@@ -192,7 +210,7 @@ def expose(bind, map_port, video_port, pose, calibration, point_limit, run, shut
 `run` 代表你们的建图入口。它在接收相机输入时调用 `on_input(step, frame)`，在一版高斯已完成后调用 `on_map(step, ...)`。所有导出写入后再结束会话。若上游已能输出变化块，可以将上面 on_map 的内容替换为以下形式。每个会话选用一种发布方式，避免手动块 ID 和自动分块 ID 冲突。
 
 ```python
-from gaussian_stream import Block, Tag
+from app.gaussian_stream import Block, Tag
 
 def send_changed_blocks(bridge, step, changed, removed_ids, base_revision):
     blocks = [Block(block_id, centers, packed) for block_id, centers, packed in changed]
@@ -203,10 +221,10 @@ def send_changed_blocks(bridge, step, changed, removed_ids, base_revision):
 
 ### 输入和输出的约定
 
-- `frame_source.Calibration((fx, fy, cx, cy), units, width, height)` 使用彩色内参，units 是每米深度计数。`RgbdInput(frame_id, timestamp_us, rgb, depth)` 的 RGB 为 uint8 H×W×3，配准深度为 uint16 H×W。可附上同一帧的 `jpeg=` 和 `png=` 复用编码。
+- `app.frame_source.Calibration((fx, fy, cx, cy), units, width, height)` 使用彩色内参，units 是每米深度计数。`RgbdInput(frame_id, timestamp_us, rgb, depth)` 的 RGB 为 uint8 H×W×3，配准深度为 uint16 H×W。可附上同一帧的 `jpeg=` 和 `png=` 复用编码。
 - 输入 step、帧号、微秒时间戳各自递增。地图 step 填最后实际纳入的输入，允许小于最新采集 step。一个输入可按顺序发布多次优化，早于已发布 step 的结果会被拒绝。默认保留 128 个输入的帧号和时间戳，无需保留视频历史。用 `history=` 适配算法延迟。视频的 rev 是发图时最新地图版本，匹配来源要核对地图的源帧号、时间戳和会话。
 - XYZ 单位米，右、下、前。alpha 是 [0,1]，协方差用平方米，形状为 N×3×3 对称矩阵或 N×6，顺序 xx、xy、xz、yy、yz、zz。原始优化参数用 logit、对数尺度和 wxyz 四元数。SH 是 N×K×3，DC 在前，K 可用 1、4、9，实时最多保留 SH2。只有 [0,1] RGB 常量时可用 `sh = ((rgb - 0.5) / 0.2820947918)[:, None, :]`。GSP1/2 都按原有半精度布局传递形状与颜色。
-- `gaussian_stream.Pose` 指定对齐和出生点，首帧光学坐标为地图坐标时可用 `frame_source.IDENTITY`。整体坐标基准重置后要新建会话。选点转到机器狗机身坐标还需要机身定位和相机外参。
+- `app.gaussian_stream.Pose` 指定对齐和出生点，首帧光学坐标为地图坐标时可用 `app.frame_source.IDENTITY`。整体坐标基准重置后要新建会话。选点转到机器狗机身坐标还需要机身定位和相机外参。
 - 导出使用同一时刻的 NumPy 数组。GPU 张量需先 detach 并传到 CPU。每会话用一个串行发布者。整图必须完整非空，传视野内子集会删除其他区域。`FullMapPublisher` 默认按 0.4 米划分空间块，`cell_metres=` 可调。完全相同的导出和仅重排不产生新版本。若训练持续修改全部点，流量仍可能接近发全图。
 - 手动分块须使用稳定 ID。跨格移动时将旧块、新块和必要的 `Block.delete(id)` 一起交付。用 `base_revision` 拒绝过时编辑。合并待发版本时保留自最后一次发布以来全部变更和删除。
 
@@ -215,7 +233,7 @@ def send_changed_blocks(bridge, step, changed, removed_ids, base_revision):
 只有已有统一训练器的二进制 `LIVE_MAP` 导出使用 `gpsslam_adapter.py`。通用传输层不导入该模块。已核对的导出来自 GPS-SLAM 提交 `dd2a4e8` 的 `slam/live_rgbd.cpp`。在现有输入进程写入第 i 对图像前调用 `bridge.on_input(i + 1, frame)`。标准输入编号从 0 开始，标准输出的 `LIVE_POSE` 和 `LIVE_MAP` 使用从 1 开始的已处理帧数。下例放在已有的二进制读取器解析 `LIVE_MAP step count` 后，不要启动第二个读取器。它没有内置版本或单位字段，须显式声明源布局和单位。
 
 ```python
-from gpsslam_adapter import LIVE_MAP_LAYOUT, live_map_bytes, unpack_live_map
+from app.gpsslam_adapter import LIVE_MAP_LAYOUT, live_map_bytes, unpack_live_map
 
 def on_live_map(bridge, step, count, buffered_stdout):
     limit = bridge.state.max_points
@@ -255,7 +273,7 @@ GSP2 快照和增量紧随固定头增加 20 字节 `<QQI`，依次是最后成�
 
 GSP2 允许相同地图内混合完整和常数颜色块。点数字段最高位置 1 表示常数颜色，低 31 位为实际数量。前 N×4 个 float32 完全保留，随后 N×10 个 float16 依次为六个协方差分量、DC 的 RGB 和尺度，共 36 B/点。仅在可省略的字段每一位都是零时使用。接收端恢复原有 88 字节布局供渲染。删除块标志必须为 0。观察到非零高阶 SH 的块仍按每点 88 B 发送。两版协议的精度边界均为 SH2 和上述线格式，不能把对 GSP1 的无损还原理解为对原训练张量无损。
 
-同一版每个 ID 只能出现一次。N 为零仅允许在增量中删除已有块。非零块整块替换或新增。整版校验成功后才生效，不能删成空图。缺少基准会重新连接，重复版本不覆盖当前状态。网络不回传视线、头部姿态或选点。选点仍经原有 IScenePointSink 对外提供 MapId、MapFrame 和世界、模型坐标，MapFrame 表示当前显示的地图版本。
+同一版每个 ID 只能出现一次。N 为零仅允许在增量中删除已有块。非零块整块替换或新增。整版校验成功后才生效，不能删成空图。缺少基准会重新连接，重复版本不覆盖当前状态。地图与视频通道不回传视线、头部姿态或选点。实验记录可另行启用单向 UDP 镜像。选点仍经原有 IScenePointSink 对外提供 MapId、MapFrame 和世界、模型坐标，MapFrame 表示当前显示的地图版本。
 
 ## GSV1 图像对与运行日志
 
@@ -272,9 +290,11 @@ GSP2 允许相同地图内混合完整和常数颜色块。点数字段最高位
 
 `inputGaps` 统计建图器连续收到的相机帧号之间的跳号，无法检测传感器在分配帧号前丢弃的帧。`lost` 表示输入已到、位姿估计失败而未融合。`noDepth` 表示有位姿但没有可用于融合的深度像素。`upstreamSkipped` 是跳过的中间版本数，累计增量仍保留所有必要变化。`merged` 与 `superseded` 是客户端跳过的中间地图状态。原始视频窗口可独立限帧。只有接收、应用和绘制统计一致时才可说逐版提交。末版应有 `end=complete` 和 `lastDrawn=revision`。绘制提交不保证头显已显示该帧。
 
+视频的 `FRAME` 只定期输出。有限流结束时看 `video.log` 的 `CLOSED`。预览进程会等待最后已收图像显示，并在有目标时等到目标源帧或更新帧，最多等 2.5 秒。`result=drained` 表示窗口已完成这一步。隔离渲染测试还会核对 session、last、timestampUs 与末图完全一致。失跟或无深度时，相机可以先于有效地图结束，二者的最后源帧可能不同。
+
 **定位延迟**　按 session 和 revision 匹配两端日志。地图的 input 和 timestampUs 标识最后纳入帧，GSV1 的 id 和 timestampUs 标识当前图像。publishMs 是打包和发布，发送端 ms 包含网络写入等待，rawBytes 是本次更新按 GSP1 完整格式发送的等效字节数。接收端 payloadReadMs 是正文读取，decodeMs 是正文校验和合并，flatten 是后台展平。uploadMs 含多帧上传和等待准备，readyToDrawMs 截止到绘制提交。两者时间范围重叠。视频日志的 offered、ready、failed 对应提交、准备完成和编码失败，video closed 按连接记录写出的完整图像对、字节和跳过的已就绪对数。
 
-**网络与算力**　每秒一版、每版 10 万点时，常数颜色块约 28.8 Mbit/s，完整 SH2 约 70.4 Mbit/s。另计视频和网络开销。100 万点全图约 36 或 88 MB。实际带宽由变化范围、点数、发布节奏和编码决定。慢网下可通过 `--preview-fps` 调整视频速率、`--batch` 调整发布间隔，不影响输入分辨率。若首图无法在 10 秒内发完，按全图 MB × 8 / 可用 Mbit/s 估算并留余量，设置例如 `--send-timeout 45`。地图接收与视频接收独立，不能保证弱网下每版可见。客户端既有内存保护继续生效。
+**网络与算力**　每秒一版、每版 10 万点时，常数颜色块约 28.8 Mbit/s，完整 SH2 约 70.4 Mbit/s。另计视频和网络开销。100 万点全图约 36 或 88 MB。实际带宽由变化范围、点数、发布节奏和编码决定。慢网下可通过 `--preview-fps` 调整视频速率、`--batch` 调整发布间隔，不影响输入分辨率。若首图无法在 10 秒内发完，按全图 MB × 8 / 可用 Mbit/s 估算并留余量，设置例如 `--send-timeout 45`。地图接收与视频接收独立，不能保证弱网下每版可见。客户端保留内存不足警告和整图点数上限。
 
 **故障定位**　有图无地图时查深度单位、对齐、初始纹理和跟踪状态。地图正常但无视频时核对 VIDEO_READY、视频端口、UUID、Python 环境，点击「重开原始画面」。若出现上限错误，先调大体素或降低运行区域规模，再评估内存余量。不要直接去掉保护。接入真机先确认平面距离与屏幕中心深度一致，缓慢侧移、回到原点，检查重影和漂移，再试双眼及选点。
 
@@ -339,7 +359,11 @@ GPS-SLAM 第 13 帧才生成第一版。轻量模式首帧就发布一次。预�
 
 ## 工程内回归
 
-在 Unity 工程根目录执行。服务压缩包不含测试、数据集和 Unity 工程。重新打包请在仓库根执行 `py -3.12 -B Tools/GaussianStream/package_server.py`。生成的压缩包和 SHA-256 文件都在 Builds 目录。解压后的 VERSION.txt 首行是打包时的提交号。显示 `+ local edits` 时说明打包的脚本或文档与该提交有差异。
+**离线检查**　在 Windows 的 Unity 工程根目录执行 `./Tools/Test-Offline.ps1`。它串行检查 Python 建图、模拟相机、交互记录，以及独立 C# 的地图解码、算法参数、日志、手势、转向和静态上限。使用已有 Unity 编译器和 Mono，不启动编辑器或真实设备，不开启网络监听。GSP 纯内存检查可单独运行 `./Tools/Test-GaussianStream.ps1 -Offline`。
+
+默认用 py.exe 的 Python 3.12。可传 `-Python "虚拟环境的 python.exe"` 和 `-EditorData "Unity 安装目录/Editor/Data"`。若本机配置可用，读取 Office0 前 50 帧做 CPU 里程计回归，使用 `UserSettings/CameraRuntime` 的 OpenCV。没有数据集、OpenCV、PyYAML 或 Unity.Mathematics 编译缓存时，相应可选测试会跳过。模拟写入失败和队列拥塞是故障测试的一部分。
+
+**其他检查**　下面的网络和 GPU 测试与离线检查分开运行。服务压缩包不含测试、数据集和 Unity 工程。重新打包请在仓库根执行 `py -3.12 -B Tools/GaussianStream/package_server.py`。生成的压缩包和 SHA-256 文件都在 Builds 目录。解压后的 VERSION.txt 首行是打包时的提交号。显示 `+ local edits` 时说明打包的脚本或文档与该提交有差异。
 
 ```powershell
 $env:PYTHONPATH = "$PWD/UserSettings/CameraRuntime"
@@ -356,13 +380,13 @@ py -3.12 -B -X utf8 Tools/GaussianStream/measure_transport.py --mbps 48 --jitter
 ./Tools/Test-UsbGaze.ps1
 ```
 
-Unity 的 **3DGS → 验证本机收发与渲染（不启动头显）** 会用独立预览场景检查 Office0 前 48 帧、TCP 收发、实际渲染、像素回读、中心射线命中、恢复静态输入与静态上限。需至少 10 GiB 可用提交额度和 6 GiB 可用 RAM。目录中的 check.txt 和 PNG 可供复核。历史画质记录见工程内的 `Docs/Office0Quality.md`。
+Unity 的 **3DGS → 验证本机收发与渲染（不启动头显）** 会用独立预览场景检查 Office0 前 48 帧、TCP 收发、实际渲染、像素回读、中心射线命中、恢复静态输入与静态上限。建议至少保留 10 GiB 提交余量和 6 GiB 可用 RAM。目录中的 check.txt 和 PNG 可供复核。历史画质记录见工程内的 `Docs/Office0Quality.md`。
 
 **USB 验证**　选择 **3DGS → 验证 RealSense 收发与渲染（不保存画面）**。关闭其他占用相机的预览程序，保持相机稳定，约 48 帧自动结束。此入口只在内存做 GPU 回读。中心深度可能为洞，所以会报告中心射线命中状态。静态输入会在隔离场景内恢复。
 
-**外部 TCP 验证**　从独立服务端发一段带可用位姿和有效深度的有限 GSP2 序列，例如上面的中继命令加 `--frames 48`。指定建图机的位置时用进程环境变量 `ROOMXR_CHECK_HOST`、`ROOMXR_CHECK_PORT`、`ROOMXR_CHECK_VIDEO_PORT`，默认本机 47652 和 47653。对已关闭且可单独测试的工程副本，用 Unity 编辑器 `-batchmode -force-d3d11 -executeMethod RoomXR.StreamRenderCheck.RunTcp`，不要加 `-quit` 或 `-nographics`。Unity 需实际从显卡回读像素。需要工程副本含根目录 `rgbd_preview.py` 入口、`app/rgbd_stream.py` 和可用的 Python 3.12、NumPy、Pillow、Tk。测试要求至少绘制两版，末图源帧和最后预览帧一致。若跟踪丢失、地图末版没有变化或试播晚于服务端完成，可能不满足这一验收条件。正式连接仍可以浏览最后一个有效地图。
+**外部 TCP 验证**　从独立服务端发一段带可用位姿和有效深度的有限 GSP2 序列，例如上面的中继命令加 `--frames 48`。指定建图机的位置时用进程环境变量 `ROOMXR_CHECK_HOST`、`ROOMXR_CHECK_PORT`、`ROOMXR_CHECK_VIDEO_PORT`，默认本机 47652 和 47653。对已关闭且可单独测试的工程副本，用 Unity 编辑器 `-batchmode -force-d3d11 -executeMethod RoomXR.StreamRenderCheck.RunTcp`，不要加 `-quit` 或 `-nographics`。Unity 需实际从显卡回读像素。需要工程副本含完整的 `Tools/GaussianStream/` 目录 和可用的 Python 3.12、NumPy、Pillow、Tk。测试要求至少绘制两版，末图源帧和最后预览帧一致。若跟踪丢失、地图末版没有变化或试播晚于服务端完成，可能不满足这一验收条件。正式连接仍可以浏览最后一个有效地图。
 
-**GPS-SLAM 短测**　安装 GPU 依赖后运行 `./Tools/Test-OfficeLoopback.ps1 -GpsSlam`，它启动 38 帧训练并用 C# 核对接收和双缓冲内容，不开 Unity。Unity 的 **3DGS → GPS-SLAM 验证** 中分别选择 Office0 或 RealSense，运行 48 帧的独立场景 GPU 验证。两项逐个运行，避免与其他训练任务争抢资源。隔离测试在提交余量降至 10 GiB 以下时自动中断，测试时建议在打开 Unity 前预留约 16 GiB 以上。
+**GPS-SLAM 短测**　安装 GPU 依赖后运行 `./Tools/Test-OfficeLoopback.ps1 -GpsSlam`，它启动 38 帧训练并用 C# 核对接收和双缓冲内容，不开 Unity。Unity 的 **3DGS → GPS-SLAM 验证** 中分别选择 Office0 或 RealSense，运行 48 帧的独立场景 GPU 验证。两项逐个运行，避免与其他训练任务争抢资源。低内存时会告警，实际分配仍可能失败。建议在打开 Unity 前预留约 16 GiB 以上提交余量。
 
 **训练器快照回归**　若有旧训练器保留的原始 LIVE_MAP 载荷，可设置 `TRAINER_PACKET` 指向原始载荷文件，`TRAINER_INPUT` 指向同轮输入目录，`TRAINER_COUNT` 和 `TRAINER_STEP` 使用对应的点数和从 1 开始的帧号，然后运行上面的 unittest。缺少文件时该项会跳过。测试用载荷、模型和相机图像均不随服务包发放。
 

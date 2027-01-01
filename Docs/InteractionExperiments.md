@@ -83,7 +83,7 @@ Unity 在下一次 PICO 串流开始时创建一个独立试次。记录内容�
 
 每次试次写入一个 UTF-8 JSONL 文件，目录是工程根目录下的 `Recordings/Interaction`。目录被 Git 忽略。每行包含 `schema=roomxr.interaction.v1`、随机试次 ID、单调时间、UTC 时间、序号、地图版本、坐标和输入状态。
 
-记录器使用有界后台队列。磁盘写入失败、队列丢弃和 UDP 发送失败会写入累计计数。记录文件是分析的权威副本。停止播放或点击停止记录时写入 `end` 事件。
+记录器在后台先写本机文件，再尝试发送镜像。队列容量 256 行，连续采样用满 224 行后为状态变化和交互事件留出空间，最后一个位置专供 `end`。发生磁盘错误时请看 Unity 面板和 `LIVE_EXPERIMENT` 日志。分析以本机 JSONL 为准。可在“实验记录与回传”中停止、查看上次统计和定位最近一次文件。
 
 ### UDP 镜像
 
@@ -101,7 +101,21 @@ UDP 用于低延迟观察，丢包不会阻塞 Unity，也不会改变本机文�
 py -3.12 -B Tools/LivePreview/interaction_receiver.py --bind 127.0.0.1 --port 47654 --timeout 90 --save Logs/InteractionChecks/udp.jsonl
 ```
 
-接收器会检查 schema、试次 ID、模拟标志、序号递增、时间递增、事件类型、选点来源和缺包计数。它只写文件和打印统计，不连接机器狗。
+接收器按 `start` 识别新试次，忽略此前延迟到达的旧数据。要中途观察可加 `--join-late`，缺少开头的记录会标为不完整。指定非本机监听地址时还要用 `--sender` 指定 Unity 电脑的 IPv4 地址。每次保存都请用新文件名，接收器不会覆盖旧数据。
+
+### 离线复核
+
+在工程根目录运行以下命令，把文件名换成同一试次的实际文件。使用 `--replay` 时不会打开 UDP 端口。
+
+```powershell
+$local = "Recordings/Interaction/<trial-id>.jsonl"
+py -3.12 -B Tools/LivePreview/interaction_receiver.py --replay $local
+py -3.12 -B Tools/LivePreview/interaction_receiver.py --replay $local --compare Logs/InteractionChecks/udp.jsonl
+```
+
+- `continuous` 表示有唯一开始和结束，且没有缺号、队列丢弃、乱序、异试次或无效记录。`complete` 还要求至少有一条观测。只有开始和结束的空文件不算有效试次。
+- `eyes` 只计 USB 或 XR 眼动，不把头向算进去。`controllers` 和 `hands` 表示对应跟踪有效的观测数。多个通道可在同一条观测出现。它们不代表独立传感器样本数。
+- `--compare` 按行比较解析后的 JSON。`match=true` 要求本机试次完整、行数相等且内容一致。退出码 0 表示通过，1 表示试次不完整或比对不符，2 表示命令或文件错误。检查 `simulated` 后再纳入实验统计。
 
 ### 已验证内容
 
@@ -109,7 +123,7 @@ py -3.12 -B Tools/LivePreview/interaction_receiver.py --bind 127.0.0.1 --port 47
 - PICO 完整左右手模型、26 关节绑定和弯曲显示已通过 Unity 轻量检查
 - 真机短测记录了右手射线选点 2 次和左手眼动选点 4 次，头显双路约 89 至 90 FPS
 - 模拟试次的 Unity JSONL 和 UDP 接收文件逐条完全一致
-- 模拟接收试次为 21 条记录，包含 3 个选点、1 个清除、1 个开始和 1 个结束，缺包、过期、异试次和无效记录均为 0
+- 已保存模拟试次的离线复核共 25 条记录、22 条观测，含 3 次选点、1 次清除、1 次暂停、1 次未命中。与对应 UDP 文件逐行差异为 0。该数据仅验证记录链路
 - 失焦、重复序号、时间倒退、缺包和错误选点来源有独立 Python 测试
 
 本通路的输出仍然是观测数据。它不会因为用户看向某处、捏合或确认就自动推断“补扫”“跟随”或其他机器人意图。

@@ -118,7 +118,11 @@ Windows，Unity 6000.3.24f1，PICO Integration SDK 3.4.0，PICO Live Preview 1.0
 
 本机记录位于 `Evidence/UsbGaze-20261228-1839/` 下的 `host.log`、`device.log` 和 `simulated.log`。18:50 编辑器离屏画面在 `Evidence/Points-20261228-185047-916/selection.png`。这些文件只保存在本机，不随代码提交。
 
-### 平滑转向和命令行复测
+### 右摇杆转向
+
+默认使用 Snap。左右推一次转 30°，维持推杆不会连续转动，回中再推才会触发。升降时从摇杆外圈直接滑到另一侧也不会重复触发。按住侧握微调射线或恢复跟踪后，请先回中。角度在 **XR Origin → Room Navigation → Snap Degrees** 设置。选择 **Stick Turn Mode → Smooth** 可复用先前的平滑对照。
+
+### 历史平滑转向和命令行复测
 
 2026-12-28 19:54 的 30 秒限时串流使用当前 Map，345 万个高斯、Preview Opacity 0.02、8° 半角、90 Hz 目标和自适应 LOD。XR Origin 使用 Smooth，满推 60°/秒，加速 0.08 秒，死区 0.18。程序在每帧绕头显世界位置转动 XR Origin，真实头部跟踪未插值。[导航输入](../Assets/Office0/Runtime/RoomNavigation.cs) 与 [转速计算](../Assets/Office0/Runtime/RoomTurnPolicy.cs) 可独立调整。
 

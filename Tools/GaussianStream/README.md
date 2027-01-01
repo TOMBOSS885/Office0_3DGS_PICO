@@ -5,9 +5,9 @@
 ## 目录结构
 
 - `app/` 保存建图服务、相机适配、协议和算法适配代码
-- `tests/` 保存 Python 回归和 `tests/csharp/` 下的 C# 协议测试源
+- `app/fusion_mapper.py` 和 `app/gpsslam_mapper.py` 分别实现轻量融合和 GPS-SLAM。相机及地图服务由 `app/map_server.py` 管理
 - 根目录的 `map_server.py`、`camera_relay.py` 和 `rgbd_preview.py` 是稳定启动入口，它们转发到 `app/`
-- `package_server.py` 生成部署包，`Test-StaticLimit.ps1` 保留为兼容入口
+- 测试、打包工具与 Unity 代码仅在源码仓库中提供
 
 ## 已有建图算法
 
@@ -36,6 +36,8 @@ python map_server.py --help
 
 `--mapper fusion` 为默认轻量级算法。三个数据源均可改用 `--mapper gpsslam --gps-root "GPS-SLAM仓库路径" --gps-preset quick`。建图机需另装 `python -m pip install -r requirements-gpsslam.txt`，并准备支持 LIVE_READY、LIVE_MAP、PROGRESS 的统一训练器。Windows 示例见 GaussianStream.md 的“启动 GPS-SLAM”。包里只有接口和服务源码，不含训练器、GPU 库、Unity、相机数据或模型。
 
+运行 `python map_server.py --mapper fusion --help` 或 `python map_server.py --mapper gpsslam --help` 查看对应参数。两种算法的专用参数不能混用。新后端在 `app.map_server.MAPPERS` 注册，Unity 本机模式可选择“其他 · 已注册算法”并填写注册名。自定义参数较多时可独立启动服务再用 TCP 接收。
+
 ## 只选一种输入方式
 
 1. **Office0**　准备含 camera 和 depth 的 input 目录。运行 `python -u map_server.py --source office0 --rgbd-dir "input" --bind 127.0.0.1 --frames 24 --fps 8 --batch 4`。去掉 `--frames 24` 回放全序列。默认读数据集位姿，加 `--tracking odometry` 可用相机里程计。异机连接时把 127.0.0.1 换成建图机专网地址。
@@ -48,4 +50,4 @@ python map_server.py --help
 
 选中 Gaussian Scene，勾选 Live Gaussian Source，选择「连接发送端 · TCP」。地址填建图电脑 IP，本机回环填 127.0.0.1。地图 47652，视频 47653，勾选「电脑显示原始 RGB-D」。先点电脑演示，再按需连接 PICO 并点击顶部播放。有限序列等待地图客户端连接，完成后保留末图，服务用 Ctrl+C 退出。
 
-默认 GSP2。旧接收器在服务端加 `--protocol gsp1`。READY 只说明端口就绪。检查 VIDEO_READY、轻量级的 fusion 和 map rev，或 GPU 的 gps_ready、gps_update、trainer，再核对 Unity 绘制版本。训练器需要直接发布地图时，用 `trainer_bridge.TrainerBridge` 在输入和导出回调之间匹配帧号。若已有空间块，直接使用 `MapState` 和 `RgbdServer`。其他程序请勿按 GPS-SLAM 的平方厘米格式解释米制协方差。
+默认 GSP2。旧接收器在服务端加 `--protocol gsp1`。READY 只说明端口就绪。检查 VIDEO_READY、轻量级的 fusion 和 map rev，或 GPU 的 gps_ready、gps_update、trainer，再核对 Unity 绘制版本。训练器需要直接发布地图时，用 `app.trainer_bridge.TrainerBridge` 在输入和导出回调之间匹配帧号。若已有空间块，直接使用 `MapState` 和 `RgbdServer`。其他程序请勿按 GPS-SLAM 的平方厘米格式解释米制协方差。
