@@ -15,7 +15,7 @@ $exe=Join-Path $output 'OfficeLoopback.exe'
 $memory=Get-CimInstance Win32_PerfFormattedData_PerfOS_Memory
 if ($memory.CommitLimit-$memory.CommittedBytes -lt 6GB -or $memory.AvailableMBytes -lt 4096) {Write-Warning 'Low memory headroom. Continuing in warning-only mode.'}
 if ($GpsSlam -and ($memory.CommitLimit-$memory.CommittedBytes -lt 10GB -or $memory.AvailableMBytes -lt 6144)) {Write-Warning 'Low GPS-SLAM headroom. Continuing in warning-only mode.'}
-& "$EditorData\NetCoreRuntime\dotnet.exe" "$EditorData\DotNetSdkRoslyn\csc.dll" /nologo /target:exe /optimize+ /nostdlib /define:UNITY_EDITOR_WIN "/out:$exe" "/r:$framework\mscorlib.dll" "/r:$framework\System.dll" "/r:$framework\System.Core.dll" "/r:$framework\Facades\netstandard.dll" "$src\GaussianProtocol.cs" "$src\GaussianReceiver.cs" "$src\StreamUploadPlan.cs" "$src\LocalMapServer.cs" "$PSScriptRoot\GaussianStream\tests\csharp\OfficeLoopback.cs"
+& "$EditorData\NetCoreRuntime\dotnet.exe" "$EditorData\DotNetSdkRoslyn\csc.dll" /nologo /target:exe /optimize+ /nostdlib /define:UNITY_EDITOR_WIN "/out:$exe" "/r:$framework\mscorlib.dll" "/r:$framework\System.dll" "/r:$framework\System.Core.dll" "/r:$framework\Facades\netstandard.dll" "$src\GaussianProtocol.cs" "$src\GaussianReceiver.cs" "$src\StreamUploadPlan.cs" "$src\LocalMapper.cs" "$src\MapperProgress.cs" "$src\LocalMapServer.cs" "$PSScriptRoot\GaussianStream\tests\csharp\OfficeLoopback.cs"
 if ($LASTEXITCODE) {throw 'Office loopback compilation failed'}
 Push-Location $root
 try {

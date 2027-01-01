@@ -6,34 +6,6 @@ using System.Text;
 
 namespace RoomXR
 {
-    // Keep backend-specific switches out of the transport, receiver and renderer.
-    internal readonly struct LocalMapper
-    {
-        public readonly string Name, Arguments, GpsRoot;
-        public readonly bool NeedsOpenCv;
-
-        LocalMapper(string name, string arguments, bool needsOpenCv = false, string gpsRoot = null)
-        {
-            Name = name;
-            Arguments = $"--mapper {name} " + arguments;
-            NeedsOpenCv = needsOpenCv;
-            GpsRoot = gpsRoot;
-        }
-
-        public static LocalMapper Fusion(int stride, int voxelMm, bool estimatePose) =>
-            new LocalMapper("fusion", $"--tracking {(estimatePose ? "odometry" : "dataset")} --stride {stride} --voxel-mm {voxelMm}", estimatePose);
-
-        public static LocalMapper GpsSlam(string root, string preset, int device, int blocks, bool floatRgb)
-        {
-            if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root))
-                throw new DirectoryNotFoundException("请先在实时高斯地图中选择 GPS-SLAM 仓库目录。");
-            if (preset != "quick" && preset != "balanced" && preset != "detail")
-                throw new ArgumentException("未知的 GPS-SLAM 预设。");
-            return new LocalMapper("gpsslam", $"--gps-preset {preset} --gps-device {device} " +
-                $"--gps-blocks {blocks} --gps-rgb {(floatRgb ? "float32" : "uint8")}", gpsRoot: Path.GetFullPath(root));
-        }
-    }
-
     // Both local inputs launch the remote mapping service. The optional RGB-D viewer and
     // remote map receiver have independent lifetimes.
     internal sealed class LocalMapServer : IDisposable
@@ -116,19 +88,9 @@ namespace RoomXR
                         videoPort = p;
                     }
                 }
-                if (e.Data.Contains(" INFO gps_start ")) progress = "正在初始化 GPS-SLAM · CUDA";
-                if (e.Data.Contains(" INFO fusion ") || e.Data.Contains(" INFO gps_progress ") ||
-                    e.Data.Contains(" partial="))
-                {
-                    string[] parts = e.Data.Split(' ');
-                    string Field(string key) => Array.Find(parts, s => s.StartsWith(key+"=", StringComparison.Ordinal))?.Substring(key.Length+1);
-                    if (Field("partial") != null)
-                        partial = $"第 {Field("failed")} 帧跟踪中断，保留前 {Field("partial")} 帧的地图。请保持视野重叠后重新开始。";
-                    else if (Field("mapped") != null)
-                        progress = $"GPS-SLAM   输入 {Field("done")}/{Field("total")}   已优化至 {Field("mapped")}   跳号 {Field("inputGaps")}   {Field("fps")} FPS";
-                    else
-                        progress = $"输入 {Field("done")}/{Field("total")}   融合 {Field("integrated")}   跳号 {Field("inputGaps")}   未跟踪 {Field("lost")}   无深度 {Field("noDepth")}   {Field("fps")} FPS";
-                }
+                var update = MapperProgress.Parse(e.Data);
+                if (update.Partial) partial ??= update.Text;
+                else if (update.Text != null) progress = update.Text;
                 if (e.Data.Contains(" ERROR mapping failed:") ||
                     e.Data.StartsWith("ValueError:", StringComparison.Ordinal) ||
                     e.Data.StartsWith("FileNotFoundError:", StringComparison.Ordinal)) failure = e.Data;

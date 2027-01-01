@@ -1,18 +1,11 @@
 #if UNITY_EDITOR_WIN
-using System;
+using RoomXR;
 
 // The detailed per-packet records stay in sender.log / receiver.log / video.log.
 // Translate selected records to short human-readable dashboard updates.
 internal static class MapMonitorLines
 {
-    internal static string Value(string line, string key)
-    {
-        int start = line.IndexOf(" " + key + "=", StringComparison.Ordinal);
-        if (start < 0) return "-";
-        start += key.Length + 2;
-        int end = line.IndexOf(' ', start);
-        return end < 0 ? line.Substring(start) : line.Substring(start, end - start);
-    }
+    internal static string Value(string line, string key) => MapperProgress.Field(line, key);
 
     static string Size(string line) =>
         long.TryParse(Value(line,"bytes"), out long n) ? $"{n/1048576d:N2} MiB" : "—";
@@ -52,10 +45,8 @@ internal static class MapMonitorLines
         if (line.StartsWith("LIVE_TX "))
         {
             if (line.Contains(" INFO listen ")) return ("OK", $"[地图发送] 监听 {V("bind")}:{V("port")}");
-            if (line.Contains(" INFO gps_start ")) return ("INFO", $"[地图] GPS-SLAM   GPU {V("gpu")}   {V("preset")}   每 {V("interval")} 帧优化 {V("iters")} 次");
-            if (line.Contains(" INFO gps_progress ")) return ("OK", $"[地图] GPS-SLAM   输入 {V("done")}/{V("total")}   已优化至 {V("mapped")}   跳号 {V("inputGaps")}   {V("fps")} FPS");
-            if (line.Contains(" INFO gps_finished status=partial")) return ("WAIT", $"[地图] 跟踪中断，保留至第 {V("mapped")} 帧的有效地图");
-            if (line.Contains(" INFO fusion ")) return (V("tracking")=="lost"?"WAIT":"OK", $"[地图] 输入 {V("done")}/{V("total")}   融合 {V("integrated")}   跳号 {V("inputGaps")}   未跟踪 {V("lost")}   无深度 {V("noDepth")}   {V("fps")} FPS");
+            var progress = MapperProgress.Parse(line);
+            if (progress.Text != null) return (progress.Level, "[地图] " + progress.Text);
             if (line.Contains(" INFO send peer="))
             {
                 if (V("kind") == "HEARTBEAT") return default;

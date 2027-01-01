@@ -16,7 +16,6 @@ internal sealed class LiveSourceInspector : Editor
     }
 
     static readonly string[] Modes = { "本机建图 · Office0 RGB-D", "连接发送端 · TCP", "本机建图 · RealSense USB" };
-    static readonly string[] Algorithms = { "轻量级表面融合 · CPU", "GPS-SLAM · GPU 训练" };
     static readonly string[] Presets = { "快速 · 14 次迭代", "均衡 · 36 次迭代", "精细 · 50 次迭代" };
     static readonly string[] Keyframes = { "RGB8 · 节省内存", "Float32" };
     static double nextMemoryRead;
@@ -117,15 +116,16 @@ internal sealed class LiveSourceInspector : Editor
         bool local = mode.enumValueIndex != (int)LiveGaussianSource.Source.TcpServer;
         var algorithm = settings.FindProperty("mapper");
         if (local)
-            algorithm.enumValueIndex = EditorGUILayout.Popup("建图算法", algorithm.enumValueIndex, Algorithms);
-        bool gps = algorithm.enumValueIndex == (int)LiveGaussianSource.Mapper.GpsSlam;
+            EditorGUILayout.PropertyField(algorithm, new GUIContent("建图算法"));
+        var selected = (LiveGaussianSource.Mapper)algorithm.intValue;
+        bool gps = selected == LiveGaussianSource.Mapper.GpsSlam;
         void Field(string name, string label) =>
             EditorGUILayout.PropertyField(settings.FindProperty(name), new GUIContent(label));
         var maxPoints = settings.FindProperty("maxPoints");
         maxPoints.intValue = Mathf.Clamp(EditorGUILayout.DelayedIntField("接收高斯上限", maxPoints.intValue), 1, 4000000);
         EditorGUILayout.LabelField($"整图最多 {maxPoints.intValue:N0} 个高斯。超限保留上个有效版本。", EditorStyles.wordWrappedMiniLabel);
 
-        if (mode.enumValueIndex == 0)
+        if (mode.enumValueIndex == (int)LiveGaussianSource.Source.Office0)
         {
             string dir = LiveGaussianSource.RgbdDirectory;
             EditorGUILayout.LabelField("RGB-D 输入目录", EditorStyles.boldLabel);
@@ -141,7 +141,7 @@ internal sealed class LiveSourceInspector : Editor
             if (string.IsNullOrEmpty(dir) || !Directory.Exists(Path.Combine(dir,"camera")) ||
                 !Directory.Exists(Path.Combine(dir,"depth")))
                 EditorGUILayout.HelpBox("缺少 RGB-D 输入目录，无法建图。", MessageType.Warning);
-            if (!gps) Field("estimatePose", "用 RGB-D 估计位姿");
+            if (selected == LiveGaussianSource.Mapper.Fusion) Field("estimatePose", "用 RGB-D 估计位姿");
         }
         if (local)
         {
@@ -150,8 +150,20 @@ internal sealed class LiveSourceInspector : Editor
             Field("captureFps", "输入帧率上限");
             Field("publishEvery", gps ? "优化间隔（帧）" : "每隔多少帧发布");
             Field("frameLimit", usb ? "输入帧数（0 为连续）" : "输入帧数（0 为全部）");
-            if (gps) DrawGps(settings);
-            else DrawFusion(usb);
+            switch (selected)
+            {
+                case LiveGaussianSource.Mapper.Fusion: DrawFusion(usb); break;
+                case LiveGaussianSource.Mapper.GpsSlam: DrawGps(settings); break;
+                case LiveGaussianSource.Mapper.Registered:
+                    var key = settings.FindProperty("registeredMapper");
+                    key.stringValue = EditorGUILayout.DelayedTextField("算法注册名", key.stringValue).Trim();
+                    bool valid = LocalMapper.ValidName(key.stringValue);
+                    EditorGUILayout.HelpBox(valid
+                        ? "本机服务按 MAPPERS 注册名加载，使用算法自己的默认参数。外部服务器请选择 TCP 数据源。"
+                        : "内置算法请直接在下拉框选择。其他注册名用英文字母开头，可含数字、下划线和短横线。",
+                        valid ? MessageType.Info : MessageType.Warning);
+                    break;
+            }
         }
         void DrawFusion(bool usb)
         {

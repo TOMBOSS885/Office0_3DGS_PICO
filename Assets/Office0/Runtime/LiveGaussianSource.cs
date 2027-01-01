@@ -14,10 +14,16 @@ namespace RoomXR
     public sealed class LiveGaussianSource : MonoBehaviour
     {
         public enum Source { Office0, TcpServer, RealSense }
-        public enum Mapper { Fusion = 0, GpsSlam = 1 }
+        public enum Mapper
+        {
+            [InspectorName("轻量级表面融合 · CPU")] Fusion = 0,
+            [InspectorName("GPS-SLAM · GPU 训练")] GpsSlam = 1,
+            [InspectorName("其他 · 已注册算法")] Registered = 2
+        }
         public enum GpsPreset { Quick, Balanced, Detail }
         public Source source;
         public Mapper mapper;
+        public string registeredMapper = "";
         public GpsPreset gpsPreset;
         [Min(0)] public int gpsDevice;
         public int gpsBlocks = 98304;
@@ -40,8 +46,13 @@ namespace RoomXR
 #if UNITY_EDITOR_WIN
         public string ModeName => source == Source.TcpServer ? "实时地图 · 外部 TCP" :
             (source == Source.RealSense ? "RealSense" : "Office0") + " · " +
-            (mapper == Mapper.GpsSlam ? $"GPS-SLAM GPU / {gpsPreset}" :
-            (source == Source.RealSense || estimatePose ? "轻量融合 / RGB-D 里程计" : "轻量融合 / 数据集位姿"));
+            (mapper switch
+            {
+                Mapper.Fusion => source == Source.RealSense || estimatePose ? "轻量融合 / RGB-D 里程计" : "轻量融合 / 数据集位姿",
+                Mapper.GpsSlam => $"GPS-SLAM GPU / {gpsPreset}",
+                Mapper.Registered => registeredMapper,
+                _ => "未知建图算法"
+            });
 
         internal LocalMapper LocalBackend()
         {
@@ -51,6 +62,8 @@ namespace RoomXR
                     return LocalMapper.Fusion(sampleStride, voxelMm, source == Source.RealSense || estimatePose);
                 case Mapper.GpsSlam:
                     return LocalMapper.GpsSlam(GpsRoot, gpsPreset.ToString().ToLowerInvariant(), gpsDevice, gpsBlocks, gpsFloatRgb);
+                case Mapper.Registered:
+                    return LocalMapper.Registered(registeredMapper);
                 default: throw new InvalidOperationException("未知建图算法，请重新选择。");
             }
         }

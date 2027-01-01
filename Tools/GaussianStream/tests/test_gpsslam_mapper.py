@@ -14,16 +14,10 @@ from unittest.mock import Mock, patch
 import numpy as np
 from PIL import Image
 
-if __package__:
-    from app import gpsslam_mapper as gps, gpsslam_runtime as runtime, map_server
-    from app.frame_source import Calibration, IDENTITY, RgbdInput
-    from app.gaussian_stream import Kind, MapState
-    from tests.test_gaussian_stream import receive
-else:
-    from app import gpsslam_mapper as gps, gpsslam_runtime as runtime, map_server
-    from app.frame_source import Calibration, IDENTITY, RgbdInput
-    from app.gaussian_stream import Kind, MapState
-    from tests.test_gaussian_stream import receive
+from app import gpsslam_mapper as gps, gpsslam_runtime as runtime, map_server
+from app.frame_source import Calibration, IDENTITY, RgbdInput
+from app.gaussian_stream import Kind, MapState
+from tests.test_gaussian_stream import receive
 
 
 def photo(i):

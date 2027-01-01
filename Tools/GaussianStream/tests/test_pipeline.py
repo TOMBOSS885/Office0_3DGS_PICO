@@ -14,27 +14,40 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-if __package__:
-    from app import camera_relay
-    from app import map_server
-    from app.camera_relay import RemoteCamera, relay_server
-    from app.frame_source import Calibration, ReplicaSource, IDENTITY
-    from app.gaussian_stream import MapState, StreamServer, Kind
-    from app.map_server import MappingPipeline
-    from app.rgbd_stream import RgbdFrame, RgbdServer, read_frame
-    from tests.test_gaussian_stream import connect, receive
-else:
-    from app import camera_relay
-    from app import map_server
-    from app.camera_relay import RemoteCamera, relay_server
-    from app.frame_source import Calibration, ReplicaSource, IDENTITY
-    from app.gaussian_stream import MapState, StreamServer, Kind
-    from app.map_server import MappingPipeline
-    from app.rgbd_stream import RgbdFrame, RgbdServer, read_frame
-    from tests.test_gaussian_stream import connect, receive
+from app import camera_relay
+from app import map_server
+from app.camera_relay import RemoteCamera, relay_server
+from app.frame_source import Calibration, ReplicaSource, IDENTITY
+from app.gaussian_stream import MapState, StreamServer, Kind
+from app.map_server import MappingPipeline
+from app.rgbd_stream import RgbdFrame, RgbdServer, read_frame
+from tests.test_gaussian_stream import connect, receive
 
 
 class PipelineTests(unittest.TestCase):
+    def test_registered_mapper_uses_shared_source_and_state_without_opening_devices(self):
+        # A third backend can reuse a flag name with its own default.
+        backend = Mock()
+        backend.options.side_effect = lambda parser: parser.add_argument("--stride", type=int, default=101)
+        backend.configure.side_effect = lambda args: setattr(args, "tracking", "internal")
+        source = SimpleNamespace(placement=IDENTITY, calibration=Calibration())
+        stop = threading.Event()
+        backend.return_value.run.side_effect = lambda src, fps, event: event.set()
+        with (patch.dict(map_server.MAPPERS, extra_mapper=backend),
+              patch.object(map_server, "open_camera", return_value=source),
+              patch.object(map_server, "StreamServer") as maps,
+              patch.object(map_server, "RgbdServer") as cameras,
+              redirect_stdout(StringIO())):
+            args = map_server.arguments(["--mapper", "extra_mapper", "--frames", "2"])
+            map_server.serve(args, stop)
+        self.assertEqual(args.stride, 101)
+        self.assertFalse(hasattr(args, "gps_preset"))
+        self.assertEqual(map_server.arguments([]).stride, 7)
+        state = maps.call_args.args[0]
+        self.assertEqual(cameras.call_args.args[0], state.session)
+        backend.assert_called_once_with(source, state, cameras.return_value.__enter__.return_value, args)
+        backend.return_value.run.assert_called_once_with(source, args.fps, stop)
+
     def test_plaintext_bind_policy_identifies_loopback(self):
         self.assertTrue(map_server._is_loopback_bind("127.0.0.1"))
         self.assertTrue(map_server._is_loopback_bind("::1"))
