@@ -696,7 +696,7 @@ internal static class ReceiverTests
         return s.ToArray();
     }
 
-    static void CompactCases()
+    static void CompactCases(bool offline)
     {
         var decoder = new GaussianProtocol(4, null, () => false);
         byte[] full = Packet(A, 1, 1, 0, (1, 2, 8), (2, 1, 31));
@@ -725,6 +725,11 @@ internal static class ReceiverTests
             catch (EndOfStreamException) { }
         }
         Check(first.Header.Revision == 1 && first.Count == 3, "bad GSP2 mutated base");
+        if (offline)
+        {
+            Console.WriteLine("PASS GSP2 in-memory mixed blocks, reuse, source time and cumulative edits");
+            return;
+        }
         using var peer = new Peer();
         peer.Send(snap, 3);
         var f = peer.Take();
@@ -763,16 +768,18 @@ internal static class ReceiverTests
         Console.WriteLine("PASS video receipt, source frame, clock, session, timeout and manual close");
     }
 
-    static int Main()
+    static int Main(string[] args)
     {
         try
         {
             VideoCompletion();
             DecodeCases();
             ConfiguredLimit();
-            CompactCases();
-            CameraBeforeMap();
+            bool offline = Array.IndexOf(args, "--offline") >= 0;
+            CompactCases(offline);
             Growth();
+            if (offline) return 0;
+            CameraBeforeMap();
             SlowConsumer();
             Pressure();
             SlowPoll();

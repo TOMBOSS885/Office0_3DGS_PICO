@@ -162,15 +162,21 @@ class GpsTests(unittest.TestCase):
         except BaseException as exc:
             failure.append(exc)
 
-    def test_protection_on_start_and_during_blocked_io(self):
+    def test_memory_warnings_on_start_and_during_blocked_io(self):
+        self.enterContext(patch.object(runtime, "_last_memory_warning", 0.))
         for headroom in ((10239, 7000), (11000, 6143)):
+            runtime._last_memory_warning = 0.
             with (
+                    self.assertLogs("gpsslam", "WARNING") as warnings,
                     patch.object(runtime, "memory_mib", return_value=headroom),
                     patch.object(runtime.subprocess, "check_output", return_value=b"4096,8192\n")):
                 self.assertEqual(runtime.preflight(0), 8192)
-        with patch.object(runtime, "memory_mib", return_value=(14000, 12000)), \
+            self.assertIn("memory warning", warnings.output[0])
+        with self.assertLogs("gpsslam", "WARNING") as warnings, \
+                patch.object(runtime, "memory_mib", return_value=(14000, 12000)), \
                 patch.object(runtime.subprocess, "check_output", return_value=b"4095,8192\n"):
             self.assertEqual(runtime.preflight(0),8192)
+        self.assertIn("GPU memory warning", warnings.output[0])
         with patch.object(runtime, "memory_mib", return_value=(5350, 8000)):
             self.assertEqual(runtime.check_memory(extra_bytes=300 << 20), (5350, 8000))
         watch = runtime.TrainerRuntime.__new__(runtime.TrainerRuntime)
