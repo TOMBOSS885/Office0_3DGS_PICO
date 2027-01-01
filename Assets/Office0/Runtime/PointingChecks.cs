@@ -56,7 +56,7 @@ namespace RoomXR
         static bool CanCheck()=>!EditorApplication.isPlayingOrWillChangePlaymode && !EditorApplication.isCompiling;
 
         [MenuItem(TrialMenu)]
-        static void TrialCheck()=>HandCheck(true);
+        public static void TrialCheck()=>HandCheck(true);
         [MenuItem(HandMenu)]
         static void CheckHands()=>HandCheck(false);
         static void HandCheck(bool trial){

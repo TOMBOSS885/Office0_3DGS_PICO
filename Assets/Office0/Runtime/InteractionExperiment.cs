@@ -18,8 +18,23 @@ namespace RoomXR
         public static int Port { get => SessionState.GetInt(Key+"port",47654); set => SessionState.SetInt(Key+"port",value); }
         public static int Rate { get => SessionState.GetInt(Key+"rate",30); set => SessionState.SetInt(Key+"rate",Mathf.Clamp(value,1,90)); }
         public static string Folder => Path.Combine(Directory.GetParent(Application.dataPath).FullName,"Recordings","Interaction");
+        public static string LastFile {
+            get => SessionState.GetString(Key+"lastFile","");
+            internal set => SessionState.SetString(Key+"lastFile",value);
+        }
+        public static string LastResult {
+            get => SessionState.GetString(Key+"lastResult","");
+            internal set => SessionState.SetString(Key+"lastResult",value);
+        }
         public static bool ValidAddress => IPAddress.TryParse(Address,out var ip) && ip.AddressFamily==AddressFamily.InterNetwork &&
             ip.GetAddressBytes()[0] is > 0 and < 224 && Port>=1 && Port<=65535;
+
+        internal static IInteractionMirror CreateMirror()
+        {
+            if (!Mirror) return null;
+            if (!ValidAddress) throw new ArgumentException("请核对接收端 IPv4 和端口。");
+            return new UdpInteractionMirror(new IPEndPoint(IPAddress.Parse(Address), Port));
+        }
     }
 
     [Serializable]

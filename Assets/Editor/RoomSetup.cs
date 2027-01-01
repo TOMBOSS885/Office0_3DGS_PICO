@@ -17,6 +17,7 @@ using Object=UnityEngine.Object;
 public class GaussianInspector : Editor
 {
     bool rendering, headset;
+    public override bool RequiresConstantRepaint() => headset && Application.isPlaying;
 
     public override void OnInspectorGUI()
     {

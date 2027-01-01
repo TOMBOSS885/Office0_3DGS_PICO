@@ -2,22 +2,20 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.IO.Compression;
-using System.Net;
-using System.Net.Sockets;
 using System.Text;
 using System.Threading;
 
 namespace RoomXR
 {
-    // One writer per experiment. Local JSONL is authoritative. UDP mirrors
-    // individual lines for a live observer, with no replies or robot commands.
+    // One background writer owns both destinations. Only the local log
+    // determines whether a row has been recorded.
     internal sealed class InteractionWriter : IDisposable
     {
-        readonly Queue<string> queue = new Queue<string>();
+        const int Capacity = 256, EventReserve = 32;
+        readonly Queue<string> queue = new Queue<string>(Capacity);
         readonly Thread worker;
         readonly string file;
-        readonly IPEndPoint observer;
+        readonly IInteractionMirror mirror;
         bool stopping;
         int dropped, sent, written, failed;
         volatile string error;
@@ -27,10 +25,10 @@ namespace RoomXR
         public int Sent => Volatile.Read(ref sent);
         public int Failed => Volatile.Read(ref failed);
 
-        internal InteractionWriter(string file, IPEndPoint observer)
+        internal InteractionWriter(string file, IInteractionMirror mirror)
         {
             this.file = file;
-            this.observer = observer;
+            this.mirror = mirror;
             worker = new Thread(Write) { Name = "RoomXR interaction recorder", IsBackground = true };
             worker.Start();
         }
@@ -39,7 +37,9 @@ namespace RoomXR
         {
             lock (queue)
             {
-                if (stopping || error != null || queue.Count >= (important ? 256 : 224))
+                // One slot always belongs to the final record.
+                int limit = important ? Capacity - 1 : Capacity - EventReserve;
+                if (stopping || error != null || queue.Count >= limit)
                 {
                     Interlocked.Increment(ref dropped);
                     return;
@@ -51,21 +51,12 @@ namespace RoomXR
 
         void Write()
         {
-            UdpClient udp = null;
+            bool writing = false;
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(file));
                 using var output = new StreamWriter(new FileStream(file, FileMode.CreateNew,
                     FileAccess.Write, FileShare.Read), new UTF8Encoding(false));
-                if (observer != null)
-                {
-                    try
-                    {
-                        udp = new UdpClient(observer.AddressFamily);
-                        udp.Client.Blocking = false;
-                    }
-                    catch (SocketException) { udp?.Dispose(); udp = null; }
-                }
                 while (true)
                 {
                     string line;
@@ -75,39 +66,53 @@ namespace RoomXR
                         if (queue.Count == 0) return;
                         line = queue.Dequeue();
                     }
+                    writing = true;
                     output.WriteLine(line);
                     output.Flush();
                     Interlocked.Increment(ref written);
-                    if (observer == null) continue;
-                    if (udp == null) { Interlocked.Increment(ref failed); continue; }
+                    writing = false;
+                    if (mirror == null) continue;
                     try
                     {
-                        // Keep typical samples below the path MTU. A lost
-                        // datagram never invalidates the next sample.
-                        using var packet = new MemoryStream(1200);
-                        packet.WriteByte((byte)'I'); packet.WriteByte((byte)'X'); packet.WriteByte(1);
-                        var bytes = Encoding.UTF8.GetBytes(line);
-                        using (var stream = new DeflateStream(packet,CompressionLevel.Fastest,true))
-                            stream.Write(bytes,0,bytes.Length);
-                        udp.Send(packet.GetBuffer(),(int)packet.Length,observer);
+                        mirror.Send(line);
                         Interlocked.Increment(ref sent);
                     }
-                    catch (SocketException) { Interlocked.Increment(ref failed); }
+                    catch (Exception)
+                    {
+                        // A broken optional transport must not stop disk capture.
+                        Interlocked.Increment(ref failed);
+                    }
                 }
             }
             catch (Exception ex)
             {
-                error = ex.GetType().Name;
-                lock (queue) { Interlocked.Add(ref dropped, queue.Count + 1); queue.Clear(); }
+                lock (queue)
+                {
+                    error = ex.GetType().Name;
+                    Interlocked.Add(ref dropped, queue.Count + (writing ? 1 : 0));
+                    queue.Clear();
+                }
             }
-            finally { udp?.Dispose(); }
+            finally
+            {
+                try { mirror?.Dispose(); }
+                catch (Exception) { Interlocked.Increment(ref failed); }
+            }
         }
 
-        public void Dispose()
+        public void Finish(string end)
         {
-            lock (queue) { stopping = true; Monitor.Pulse(queue); }
+            lock (queue)
+            {
+                if (stopping) return;
+                if (end != null && error == null) queue.Enqueue(end);
+                stopping = true;
+                Monitor.Pulse(queue);
+            }
             if (!worker.Join(750)) error = "WriterTimeout";
         }
+
+        public void Dispose() => Finish(null);
     }
 }
 #endif

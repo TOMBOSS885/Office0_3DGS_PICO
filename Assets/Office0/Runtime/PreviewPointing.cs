@@ -71,6 +71,7 @@ namespace RoomXR
         RoomNavigation navigation;
         InteractionRecorder experiment;
         public string ExperimentStatus=>experiment?.Status;
+        public bool ExperimentWarning=>experiment?.Warning==true;
         public void StopExperiment(){
             experiment?.Dispose();experiment=null;
         }
@@ -96,13 +97,13 @@ namespace RoomXR
             viewer=v;head=camera;tracking=camera.transform.parent;
             navigation=camera.GetComponentInParent<RoomNavigation>();
             useGestures=Application.isPlaying && GestureFallback;
-            if(Application.isPlaying)experiment=InteractionRecorder.Start();
+            if(Application.isPlaying)experiment=InteractionRecorder.Start(viewer.pointInteraction);
             if(Application.isPlaying)UnityEditor.SessionState.EraseString(SummaryKey);
         }
         internal void BeginSimulatedTrial(){
             if(Application.isPlaying || experiment!=null)throw new System.InvalidOperationException();
             experiment=new InteractionRecorder("Logs/InteractionChecks",
-                new System.Net.IPEndPoint(System.Net.IPAddress.Loopback,47654),30,true);
+                new UdpInteractionMirror(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback,47654)),30,true);
         }
         internal bool HandsLoaded=>graphics?.HandsLoaded==true;
         internal bool HasModels=>graphics!=null && graphics.ModelsLoaded;

@@ -248,6 +248,10 @@ internal static class PreviewMonitor
         string l=Device(XRNode.LeftHand,out bool left);
         string r=Device(XRNode.RightHand,out bool right);
         var pointer=camera?camera.GetComponent<PreviewPointing>():null;
+        if(pointer && pointer.ExperimentStatus is string experiment)
+            State("实验记录",experiment,!pointer.ExperimentWarning,periodic);
+        else if(previous.ContainsKey("实验记录"))
+            State("实验记录","已停止");
         bool hands=pointer && pointer.UsingHands;
         State("跟踪",$"头显 {h}   左手柄 {l}   右手柄 {r}",head && (hands || left || right),periodic);
         if(pointer && viewer && viewer.pointInteraction)
@@ -327,7 +331,7 @@ internal static class PreviewMonitor
             foreach(string k in new[]{"LT","RT","B","Y","space","clear"})if(Value(line,k)=="True")buttons+=k+" ";
             Write("EVENT","[按键] "+buttons+(Value(line,"ready")=="True"?"":"   正在准备表面索引"));
         }else if(line.StartsWith("LIVE_EXPERIMENT ")){
-            Write("EVENT","[实验] "+line.Substring(16));
+            Write(type==LogType.Warning?"WAIT":"EVENT","[实验] "+line.Substring(16));
         }else if(line.StartsWith("LIVE_GESTURE action=")){
             string action=Value(line,"action");
             string label=action switch {

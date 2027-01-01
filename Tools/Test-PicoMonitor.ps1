@@ -44,6 +44,8 @@ foreach ($desktop in @($true,$false)) {
             Add-RoomMessage $panel '[跟踪] 手柄' Green '10:00:03'
             Add-RoomMessage $panel '[手势] 双手跟踪' Green '10:00:03'
             Assert-RoomMonitor ($panel.Values['手势'].Value -eq '双手跟踪') 'hand tracking state'
+            Add-RoomMessage $panel '[实验记录] 记录中  观测 12' Green '10:00:03'
+            Assert-RoomMonitor ($panel.Values['实验记录'].Value -match '观测 12') 'experiment status'
             Add-RoomMessage $panel '[输入焦点] Game 接收输入' Green '10:00:03'
             Add-RoomMessage $panel '[主机渲染] 87 FPS' White '10:00:03'
         }

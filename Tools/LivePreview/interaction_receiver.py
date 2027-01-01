@@ -1,94 +1,19 @@
 """Inspect a RoomXR trial from local JSONL or the optional UDP mirror. No robot output."""
 import argparse
-import collections
+from contextlib import ExitStack
 import ipaddress
 import json
 from pathlib import Path
-import re
 import socket
 import time
-import zlib
-from contextlib import ExitStack
 
-KINDS = {"start", "end", "pause", "sample", "change", "select", "miss", "clear"}
-
-
-def parse(data):
-    if data.startswith(b"IX\x01"):
-        inflater = zlib.decompressobj(-zlib.MAX_WBITS)
-        try:
-            data = inflater.decompress(data[3:], 32768)
-        except zlib.error as exc:
-            raise ValueError("invalid deflate payload") from exc
-        if not inflater.eof or inflater.unused_data or inflater.unconsumed_tail:
-            raise ValueError("invalid payload size")
-    record = json.loads(data)
-    if not isinstance(record, dict) or record.get("schema") != "roomxr.interaction.v1":
-        raise ValueError("unexpected schema")
-    if not isinstance(record.get("trial"), str) or not re.fullmatch("[0-9a-f]{32}", record["trial"]):
-        raise ValueError("bad trial id")
-    if type(record.get("seq")) is not int or record["seq"] < 1:
-        raise ValueError("bad sequence")
-    if type(record.get("timeUs")) is not int or record["timeUs"] < 0:
-        raise ValueError("bad time")
-    if not isinstance(record.get("kind"), str) or record["kind"] not in KINDS:
-        raise ValueError("bad kind")
-    if record["kind"] == "select" and record.get("source") not in (
-            "Eyes", "HeadForward", "RightHandRay", "RightRay", "LeftRay"):
-        raise ValueError("unknown point source")
-    if type(record.get("dropped")) is not int or record["dropped"] < 0:
-        raise ValueError("invalid drop counter")
-    if type(record.get("simulated")) is not bool:
-        raise ValueError("expected simulated flag")
-    return record
+if __package__:
+    from .interaction_protocol import Trial, parse
+else:
+    from interaction_protocol import Trial, parse
 
 
-class Trial:
-    def __init__(self):
-        self.id = None
-        self.simulated = False
-        self.max_bytes = self.dropped = 0
-        self.last = self.gaps = self.old = self.foreign = self.invalid = 0
-        self.last_us = -1
-        self.counts = collections.Counter()
-        self.sources = collections.Counter()
-
-    def accept(self, data):
-        try:
-            row = parse(data)
-        except (ValueError, RecursionError):
-            self.invalid += 1
-            return None
-        if self.id is None:
-            self.id = row["trial"]
-            self.simulated = row["simulated"]
-        if row["trial"] != self.id or row["simulated"] != self.simulated:
-            self.foreign += 1
-            return None
-        if row["seq"] <= self.last or row["timeUs"] < self.last_us:
-            self.old += 1
-            return None
-        if (row["kind"] == "start") != (row["seq"] == 1) or self.counts["end"]:
-            self.invalid += 1
-            return None
-        self.max_bytes = max(self.max_bytes, len(data))
-        self.dropped = max(self.dropped,row['dropped'])
-        self.gaps += row["seq"] - self.last - 1
-        self.last, self.last_us = row["seq"], row["timeUs"]
-        self.counts[row["kind"]] += 1
-        if row["kind"] == "select":
-            self.sources[row["source"]] += 1
-        return row
-
-    def summary(self):
-        return dict(trial=self.id, simulated=self.simulated, max_bytes=self.max_bytes, records=sum(self.counts.values()), missing=self.gaps, dropped=self.dropped,
-                    stale=self.old, foreign=self.foreign, invalid=self.invalid,
-                    kinds=self.counts, sources=self.sources,
-                    complete=self.counts["start"]==1 and self.counts["end"]==1
-                    and not (self.gaps or self.dropped or self.old or self.foreign or self.invalid))
-
-
-def listen(args):
+def listen(args, trial):
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         sock.bind((str(args.bind), args.port))
         print("listening", sock.getsockname(), flush=True)
@@ -101,8 +26,37 @@ def listen(args):
                 continue
             if args.sender and addr[0] != str(args.sender):
                 continue
-            yield packet
-            last = time.monotonic()
+            row = trial.accept(packet)
+            if row is not None:
+                last = time.monotonic()
+                yield row
+                if row["kind"] == "end":
+                    return
+
+
+def consume(rows, save=None, reference=None):
+    """Only create a file when there is data. Never overwrite an earlier run."""
+    with ExitStack() as stack:
+        output = None
+        differences = 0
+        for row in rows:
+            if row is None:
+                continue
+            if reference is not None:
+                expected = next(reference, None)
+                if expected is None or row != parse(expected):
+                    differences += 1
+            if save and output is None:
+                save.parent.mkdir(parents=True, exist_ok=True)
+                output = stack.enter_context(save.open("x", encoding="utf-8", newline="\n"))
+            if output:
+                output.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
+                output.flush()
+            if row["kind"] not in ("sample", "change"):
+                print(f'{row["seq"]} {row["kind"]} {row.get("source", "")}', flush=True)
+        if reference is not None:
+            differences += sum(1 for _ in reference)
+        return differences
 
 
 def main():
@@ -113,34 +67,42 @@ def main():
     parser.add_argument("--timeout", type=int, default=90, help="UDP idle timeout, seconds")
     parser.add_argument("--replay", type=Path, help="read a single local JSONL trial")
     parser.add_argument("--save", type=Path, help="save accepted UDP records to a new file")
+    parser.add_argument("--compare", type=Path, help="compare replay with another JSONL file in order")
+    parser.add_argument("--join-late", action="store_true", help="accept partial UDP trials without start")
     args = parser.parse_args()
+    if args.compare and not args.replay:
+        parser.error("--compare requires --replay")
     if args.replay and args.save:
         parser.error("--save is only available for live UDP input")
     if not args.replay and not args.bind.is_loopback and not args.sender:
         parser.error("set --sender to the Unity computer's private IPv4 address")
     if not (1 <= args.port <= 65535 and args.timeout > 0):
         parser.error("invalid port or timeout")
-    with ExitStack() as stack:
-        stream = stack.enter_context(args.replay.open("rb")) if args.replay else listen(args)
-        output = stack.enter_context(args.save.open("xb")) if args.save else None
-        trial = Trial()
-        try:
-            for data in stream:
-                row = trial.accept(data)
-                if row is None:
-                    continue
-                if output:
-                    output.write(json.dumps(row,ensure_ascii=False,separators=(",",":")).encode("utf-8") + b"\n")
-                    output.flush()
-                if row["kind"] not in ("sample","change"):
-                    print(f'{row["seq"]} {row["kind"]} {row.get("source","")}', flush=True)
-                if not args.replay and row["kind"] == "end":
-                    break
-        except KeyboardInterrupt:
-            pass
-        result = trial.summary()
-        print(json.dumps(result, ensure_ascii=False))
-        return 0 if result["complete"] else 1
+    if args.save and args.save.exists():
+        parser.error(f"output already exists: {args.save}")
+    trial = Trial(join_late=bool(args.replay or args.join_late))
+    differences = None
+    interrupted = False
+    try:
+        if args.replay:
+            with ExitStack() as stack:
+                stream = stack.enter_context(args.replay.open("rb"))
+                expected = stack.enter_context(args.compare.open("rb")) if args.compare else None
+                differences = consume(map(trial.accept, stream), reference=expected)
+        else:
+            consume(listen(args, trial), args.save)
+    except KeyboardInterrupt:
+        interrupted = True
+    except (OSError, ValueError, RecursionError, OverflowError) as exc:
+        parser.error(str(exc))
+    result = trial.summary()
+    if interrupted:
+        result.update(interrupted=True, complete=False)
+    if args.compare:
+        result["different_rows"] = differences
+        result["match"] = differences == 0 and result["complete"]
+    print(json.dumps(result, ensure_ascii=False))
+    return 0 if result.get("match", result["complete"]) else 1
 
 
 if __name__ == "__main__":
