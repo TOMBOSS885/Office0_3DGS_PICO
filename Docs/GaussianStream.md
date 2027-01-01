@@ -162,7 +162,7 @@ py -3.12 -c "import numpy,PIL,tkinter; print(tkinter.TkVersion)"
 1. 在 `app/` 下新增模块，按下表实现接口。在 `app/map_server.py` 中导入类并加入 `MAPPERS`，例如 `MAPPERS["my_mapper"] = MyMapper`。名称区分大小写，首字符为英文字母，其余可含英文字母、数字、下划线和短横线。示例名仅供说明。
 2. 从服务目录运行 `python map_server.py --mapper my_mapper --help`。只有公共参数和所选算法的专用参数可用。不同后端可以有同名专用参数，各自设置默认值。未注册的名称或混用其他算法的参数会报错。
 3. 在 **Live Gaussian Source** 选择本机 Office0 或 RealSense，建图算法选 **其他 · 已注册算法**，填入 `my_mapper`。运行时 Unity 只传注册名和公共选项，如数据源、输入帧数、帧率、发布间隔和上限。请给算法专用参数提供默认值，额外依赖安装到所选 Python 环境。内置的 fusion、gpsslam 仍直接使用各自面板。
-4. 新增算法后重新打包建图服务。Unity 的 TCP 接收、上传、渲染、选点都无需修改。
+4. 将新增模块纳入 Git 后重新打包。打包脚本会保留 `app/` 下受 Git 管理的 Python 子包目录，未跟踪的试验脚本不会随包分发。权重和本机配置单独部署。Unity 的 TCP 接收、上传、渲染、选点都无需修改。
 
 | 后端入口 | 职责 |
 |---|---|

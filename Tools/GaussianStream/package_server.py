@@ -14,23 +14,19 @@ def build():
     output = ROOT / "Builds" / "GaussianStream-Server.zip"
     output.parent.mkdir(exist_ok=True)
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
-    sources = [HERE / name for name in ROOT_FILES]
-    sources.extend(sorted((HERE / "app").glob("*.py")))
-    sources.append(ROOT / "Docs" / "GaussianStream.md")
-    tracked = [str(p.relative_to(ROOT)) for p in (*sources, Path(__file__).resolve())]
+    # Keep package paths for nested backends. Only ship Git-managed source,
+    # never scratch scripts or local configuration beside an adapter.
+    sources = {name: HERE / name for name in ROOT_FILES}
+    modules = subprocess.check_output(["git", "ls-files", "-z", "--", "app/*.py"], cwd=HERE)
+    for name in modules.decode("utf-8").split("\0"):
+        if name:
+            sources[name] = HERE / name
+    sources["GaussianStream.md"] = ROOT / "Docs" / "GaussianStream.md"
+    tracked = [str(p.relative_to(ROOT)) for p in (*sources.values(), Path(__file__).resolve())]
     dirty = subprocess.check_output(["git", "status", "--porcelain", "--", *tracked], cwd=ROOT)
     stamp = commit + (" + local edits" if dirty else "")
     temporary = output.with_suffix(".tmp")
-    def archive_name(path):
-        if path.parent == HERE:
-            return path.name
-        if path == ROOT / "Docs" / "GaussianStream.md":
-            return "GaussianStream.md"
-        if path.parent == HERE / "app":
-            return f"app/{path.name}"
-        return path.relative_to(ROOT).as_posix()
-
-    files = {archive_name(path): path.read_bytes().replace(b"\r\n", b"\n") for path in sources}
+    files = {name: path.read_bytes().replace(b"\r\n", b"\n") for name, path in sources.items()}
     files["VERSION.txt"] = f"{stamp}\nGSP2 / GSP1 / GSV1 / GSC1\n".encode()
     with ZipFile(temporary, "w") as archive:
         for name, data in files.items():
