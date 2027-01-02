@@ -276,6 +276,7 @@ namespace RoomXR
             var h = MemoryMarshal.Cast<byte, ushort>(block.Data.AsSpan(geo));
             for (int k = 0; k < 3; k++) block.Min[k] = block.Max[k] = c[k];
             int words = block.ConstantColor ? 10 : 36;
+            int shEndOffset = block.ConstantColor ? 9 : 33;
             for (int i = 0, a = 0; i < block.Count; i++, a += words)
             {
                 if ((i & 4095) == 0) CheckStop();
@@ -290,8 +291,12 @@ namespace RoomXR
                 if (!(alpha >= 0 && alpha <= 1)) throw new InvalidDataException("GSP invalid alpha");
                 for (int j = a; j < a + 6; j++)
                     if ((h[j] & 0x7fff) > 0x3c00) throw new InvalidDataException("GSP unnormalized covariance");
-                for (int j = a + 6; j < a + (block.ConstantColor ? 9 : 33); j++)
-                    if ((h[j] & 0x7c00) == 0x7c00) throw new InvalidDataException("GSP non-finite SH");
+                // Each SH coefficient is one RGB triple, including the DC-only profile.
+                int shEnd = a + shEndOffset;
+                for (int j = a + 6; j < shEnd; j += 3)
+                    if ((h[j] & 0x7c00) == 0x7c00 || (h[j+1] & 0x7c00) == 0x7c00 ||
+                        (h[j+2] & 0x7c00) == 0x7c00)
+                        throw new InvalidDataException("GSP non-finite SH");
                 // Negative zero is a valid zero in binary16.
                 ushort unit = h[a + (block.ConstantColor ? 9 : 34)];
                 if (h[a] > 0x8000 || h[a + 3] > 0x8000 || h[a + 5] > 0x8000 ||

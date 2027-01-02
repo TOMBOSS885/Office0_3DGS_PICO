@@ -750,6 +750,30 @@ internal static class ReceiverTests
         Console.WriteLine("PASS clock resync and equal-snapshot reconnect restores matching RGB-D session");
     }
 
+    static void RejectNonfiniteColorChannels()
+    {
+        var decoder = new GaussianProtocol(4, null, () => false);
+        foreach (bool compact in new[] { false, true })
+        {
+            byte[] full = Packet(A, 1, 1, 0, (1, 2, 1));
+            byte[] raw = compact ? V2(full, 0, 1) : V2(full, 0);
+            const int packedStart = 40 + 20 + 60 + 8 + 2 * 16;
+            int stride = compact ? 10 : 36;
+            int channels = compact ? 3 : 27;
+            for (int i = 0; i < 2; i++)
+            for (int channel = 0; channel < channels; channel++)
+            {
+                var invalid = (byte[])raw.Clone();
+                int at = packedStart + (i * stride + 6 + channel) * 2;
+                ushort value = i == 0 ? (ushort)0xfc00 : (ushort)0x7e01;
+                Buffer.BlockCopy(BitConverter.GetBytes(value), 0, invalid, at, 2);
+                try { Decode(decoder, invalid); throw new Exception("accepted invalid SH channel " + channel); }
+                catch (InvalidDataException e) { Check(e.Message.Contains("non-finite SH"), "wrong channel check"); }
+            }
+        }
+        Console.WriteLine("PASS all RGB channels in compact and full blocks reject infinity and NaN");
+    }
+
     static void CompactCases(bool offline)
     {
         var decoder = new GaussianProtocol(4, null, () => false);
@@ -830,6 +854,7 @@ internal static class ReceiverTests
             DecodeCases();
             ConfiguredLimit();
             SourceCursor();
+            RejectNonfiniteColorChannels();
             bool offline = Array.IndexOf(args, "--offline") >= 0;
             CompactCases(offline);
             Growth();
