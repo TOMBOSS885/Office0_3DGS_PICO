@@ -122,6 +122,24 @@ Windows，Unity 6000.3.24f1，PICO Integration SDK 3.4.0，PICO Live Preview 1.0
 
 默认使用 Snap。左右推一次转 30°，维持推杆不会连续转动，回中再推才会触发。升降时从摇杆外圈直接滑到另一侧也不会重复触发。按住侧握微调射线或恢复跟踪后，请先回中。角度在 **XR Origin → Room Navigation → Snap Degrees** 设置。选择 **Stick Turn Mode → Smooth** 可复用先前的平滑对照。
 
+### 移动暗角
+
+在 **XR Origin → Room Navigation → Tunneling** 切换。建议先用 **Low** 和 **Snap 30°**。如果视野仍嫌窄，可选 Off。开启选点时，手部蒙皮、射线和注视圈安排在暗角之后绘制。暗角以头显正前方为中心，不随眼球扫视移动。实际画面需在 XR 双眼视图确认，普通鼠标预览和 Scene 视图没有暗角。
+
+| 档位 | 中央无遮挡半角 | 达到最大遮罩的半角 | 最大黑色遮罩不透明度 |
+|---|---:|---:|---:|
+| Off | 完整视野 | 无 | 0 |
+| Low（默认） | 33° | 50° | 80% |
+| High | 23° | 42° | 98% |
+
+参数是本项目的初始值。交互参考 [VRChat 对 Tunneling 的说明](https://hello.vrchat.com/blog/vrchat-osc-for-avatars) 和 [Unity XRI 的暗角过渡参数](https://docs.unity3d.com/Packages/com.unity.xr.interaction.toolkit@3.3/manual/tunneling-vignette-controller.html)。
+
+- [RoomNavigation](../Assets/Office0/Runtime/RoomNavigation.cs) 只报告软件执行的连续旋转和经过房间边界约束后的移动。手柄平移、升降、手势行走共用这一入口。原地转头、位置跟踪、复位、分段转向或换图本身不会启动暗角。
+- [TunnelingPolicy](../Assets/Office0/Runtime/TunnelingPolicy.cs) 每个 Unity 帧只更新一次渐变，两眼用同一个强度。持续移动时约 150 ms 达到设定值，停止后从当前强度回退，完全恢复最多约 300 ms（正常帧率下）。失焦、应用暂停、复位或关闭功能会直接清空状态。
+- [RoomVignette](../Assets/Office0/Runtime/RoomVignette.cs) 仅向指定的 XR 相机提交[双眼遮罩](../Assets/Office0/Shaders/Resources/RoomTunneling.shader)。按每眼投影计算离中心的角度，不改相机 FOV、眼动 LOD、地图数据或选点坐标。渐变结束后不再提交遮罩。活动期间增加一次全屏三角形混合，不能据此推断高斯绘制开销下降。
+- 串流日志的“右摇杆”行显示设置的档位。用 `./Tools/Test-RoomTurn.ps1` 离线复测两眼渐变和分段转向。已独立编译 C# 和 D3D11 着色器并用 CPU 软件渲染检查合成像素。尚未用头显验证舒适度、实际帧率和叠放顺序。
+- **下次佩戴验证**　先静止转头，单独向右推一次摇杆，确认只转 30° 且不闪黑。再短推左摇杆、松开，检查两眼边缘同步收暗和恢复。最后分别检查升降、手势行走、射线与注视圈。比较时使用同一场景、起点和转向设置，记录档位。
+
 ### 历史平滑转向和命令行复测
 
 2026-12-28 19:54 的 30 秒限时串流使用当前 Map，345 万个高斯、Preview Opacity 0.02、8° 半角、90 Hz 目标和自适应 LOD。XR Origin 使用 Smooth，满推 60°/秒，加速 0.08 秒，死区 0.18。程序在每帧绕头显世界位置转动 XR Origin，真实头部跟踪未插值。[导航输入](../Assets/Office0/Runtime/RoomNavigation.cs) 与 [转速计算](../Assets/Office0/Runtime/RoomTurnPolicy.cs) 可独立调整。
