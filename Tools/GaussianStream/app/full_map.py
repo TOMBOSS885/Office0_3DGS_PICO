@@ -10,6 +10,47 @@ else:
     from gaussian_stream import Block, MapState, Tag, MAX_BLOCKS, UINT32_MAX
 
 
+def _cell_order(xyz, width):
+    """Match the original (cell z,y,x then point z,y,x) order exactly."""
+    grid = np.floor(xyz / width)
+    if not np.isfinite(grid).all():
+        raise ValueError("nonfinite Gaussian or cell address")
+
+    # For ordinary rooms, sort one integer per point, then sort small local
+    # arrays. Signed 21-bit digits preserve order even across the origin.
+    # Fall back to the full keys for outlying coordinates; never wrap or clip.
+    limit = 1 << 20
+    compact = grid.min() >= -limit and grid.max() < limit
+    if compact:
+        code = grid[:, 2].astype(np.int64)
+        for axis in (1, 0):
+            code <<= 21
+            code += grid[:, axis].astype(np.int64)
+        order = np.argsort(code)
+        sorted_codes = code[order]
+        changes = sorted_codes[1:] != sorted_codes[:-1]
+        del sorted_codes
+    else:
+        order = np.lexsort((*xyz.T, *grid.T))
+        cells = grid[order]
+        changes = (cells[1:] != cells[:-1]).any(axis=1)
+    starts = np.r_[0, np.flatnonzero(changes) + 1]
+    if len(starts) > MAX_BLOCKS:
+        raise ValueError("too many live cells, start a new session with a larger cell width")
+
+    if compact:
+        # Many tiny groups cost more Python calls than one vectorized sort.
+        if len(starts) * 16 > len(xyz):
+            order = np.lexsort((*xyz.T, code))
+        else:
+            del code
+            local = xyz[order]
+            for i, j in zip(starts, np.append(starts[1:], len(order))):
+                if j - i > 1:
+                    order[i:j] = order[i:j][np.lexsort(local[i:j].T)]
+    return order, starts, grid[order[starts]]
+
+
 class FullMapPublisher:
     """One writer per new MapState. Call with complete maps on an export worker.
 
@@ -42,10 +83,7 @@ class FullMapPublisher:
         # co-located Gaussians with different color, shape or opacity. Sort
         # just those ties on their exact bytes to avoid false cell updates.
         xyz = c[:, :3]
-        grid = np.floor(xyz / self._width)
-        if not np.isfinite(grid).all():
-            raise ValueError("nonfinite Gaussian or cell address")
-        order = np.lexsort((*xyz.T, *grid.T))
+        order, starts, keys = _cell_order(xyz, self._width)
         sorted_xyz = xyz[order]
         same = (sorted_xyz[1:] == sorted_xyz[:-1]).all(axis=1)
         if same.any():
@@ -57,15 +95,10 @@ class FullMapPublisher:
             centers_bits = c[rows].view("V16").ravel()
             order[ties] = rows[np.lexsort((attributes, centers_bits, groups))]
         del sorted_xyz
-        grid = grid[order]
-        starts = np.r_[0, np.flatnonzero((grid[1:] != grid[:-1]).any(axis=1)) + 1]
-        if len(starts) > MAX_BLOCKS:
-            raise ValueError("too many live cells, start a new session with a larger cell width")
 
         next_id = self._next_id
         cells, changes = {}, []
-        for start, end in zip(starts, np.append(starts[1:], n)):
-            key = tuple(grid[start])
+        for key, start, end in zip(map(tuple, keys), starts, np.append(starts[1:], n)):
             previous = self._cells.get(key)
             rows = order[start:end]
             if previous is None:

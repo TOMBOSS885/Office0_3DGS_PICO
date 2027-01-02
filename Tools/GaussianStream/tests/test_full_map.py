@@ -2,14 +2,9 @@
 import unittest
 import numpy as np
 
-if __package__:
-    from app.frame_source import IDENTITY
-    from app.full_map import FullMapPublisher
-    from app.gaussian_stream import MapState, Tag, pack_gaussians, Kind
-else:
-    from app.frame_source import IDENTITY
-    from app.full_map import FullMapPublisher
-    from app.gaussian_stream import MapState, Tag, pack_gaussians, Kind
+from app.frame_source import IDENTITY
+from app.full_map import FullMapPublisher
+from app.gaussian_stream import Block, MapState, Tag, pack_gaussians, Kind
 
 
 class FullMapTests(unittest.TestCase):
@@ -54,6 +49,47 @@ class FullMapTests(unittest.TestCase):
         self.p[0,12] = .91
         self.assertEqual(self.export.publish(self.c[::-1], self.p[::-1]),2)
         self.assertEqual(len(self.state.packet_after(1).blocks),1)
+
+    def test_dense_sparse_and_distant_cells_match_the_wire_reference(self):
+        rng = np.random.default_rng(59)
+        limit = 1 << 20
+        corners = np.array([[x, y, z] for x in (-limit, limit - 1)
+                            for y in (-limit, limit - 1) for z in (-limit, limit - 1)], dtype="<f4")
+        for sample in (rng.uniform(-1, 1, (2048, 3)), rng.uniform(-12, 12, (120, 3)),
+                       corners, corners * 2):
+            c = np.ones((len(sample), 4), dtype="<f4")
+            c[:, :3] = sample
+            p = np.zeros((len(c), 36), dtype="<f2")
+            p[:, 34] = .125
+            p[::3, 10] = .25
+            state = MapState(IDENTITY)
+            publisher = FullMapPublisher(state, cell_metres=1.)
+            publisher.publish(c, p)
+            # Direct reference using all six keys, including negative cells.
+            xyz = c[:, :3]
+            grid = np.floor(xyz)
+            order = np.lexsort((*xyz.T, *grid.T))
+            cells = grid[order]
+            starts = np.flatnonzero((cells[1:] != cells[:-1]).any(axis=1)) + 1
+            expected = tuple(Block(i, c[rows], p[rows])
+                             for i, rows in enumerate(np.split(order, starts)))
+            self.assertEqual(state.packet_after(0).blocks, expected)
+            shuffled = rng.permutation(len(c))
+            self.assertEqual(publisher.publish(c[shuffled], p[shuffled]), 1)
+
+    def test_dense_cell_ties_preserve_exact_bytes_and_ignore_row_order(self):
+        c = np.repeat(self.c[[1]], 128, axis=0)
+        c[:, 1] = 0.
+        c[::3, 1] = -0.
+        p = np.repeat(self.p[[1]], len(c), axis=0)
+        p[:, 15] = np.arange(len(c))
+        state = MapState(IDENTITY)
+        publisher = FullMapPublisher(state)
+        publisher.publish(c, p)
+        self.assertEqual(publisher.publish(c[::-1], p[::-1]), 1)
+        p[7, 15] = .75
+        self.assertEqual(publisher.publish(c, p), 2)
+        self.assertEqual(state.packet_after(1).blocks[0].count, len(c))
 
     def test_failed_export_does_not_change_map_or_cell_ids(self):
         self.export.publish(self.c,self.p)
