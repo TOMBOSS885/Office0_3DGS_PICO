@@ -385,8 +385,9 @@ namespace RoomXR
                 && ((Vector3)view.last.GetRow(2)-(Vector3)state.GetRow(2)).sqrMagnitude<0.00005f
                 && ((Vector3)view.last.GetRow(0)-(Vector3)state.GetRow(0)).sqrMagnitude<0.00005f
                 && ((Vector3)view.last.GetColumn(3)-(Vector3)state.GetColumn(3)).sqrMagnitude<0.0001f;
-            bool lodChanged=false;
-            bool lodDue=true;
+            bool viewChanged=!reuse && !state.Equals(view.last);
+            bool budgetChanged=view.budget!=splatBudget || view.cutoff!=opacityCutoff;
+            bool needsSort=viewChanged || budgetChanged;
 #if UNITY_EDITOR_WIN
             Vector4 lodState=default;
             if(lod!=null && !scene){
@@ -395,19 +396,18 @@ namespace RoomXR
                 float pixels=.5f*height*Mathf.Abs(eye.m11)*footprint;
                 float size=Mathf.Max(Mathf.Max(m.GetColumn(0).magnitude,m.GetColumn(1).magnitude),m.GetColumn(2).magnitude);
                 lodState=new Vector4(pixels*size,focusDegrees,previewOpacity,lodPressure);
-                lodChanged=(view.lastFocus-focusRay).sqrMagnitude>.000075f || view.lastLod!=lodState;
-                lodDue=Time.realtimeSinceStartupAsDouble>=nextLodAt || view.count==0 || view.lastLod==default;
+                bool lodChanged=(view.lastFocus-focusRay).sqrMagnitude>.000075f || view.lastLod!=lodState;
+                bool lodDue=Time.realtimeSinceStartupAsDouble>=nextLodAt || view.count==0 || view.lastLod==default;
+                // Only PC preview throttles gaze-driven sorting. A budget change
+                // still takes effect immediately, even between refresh slots.
+                needsSort |= lodChanged;
+                if(needsSort && !lodDue && !budgetChanged){
+                    if(!view.pending)LodDeferred++;
+                    needsSort=false;
+                }
             }
 #endif
-            bool viewChanged=!reuse && !state.Equals(view.last);
-            bool needsSort=lodChanged||viewChanged||view.budget!=splatBudget||view.cutoff!=opacityCutoff;
-            // A small eye tremor should not launch a full-map classification on
-            // every 90 Hz frame. Keep the last complete order until the refresh
-            // slot, then classify with the latest gaze and stereo pose.
-            bool budgetChanged=view.budget!=splatBudget || view.cutoff!=opacityCutoff;
-            bool gatedLod=lod!=null && !scene && !lodDue && (lodChanged || viewChanged) && !budgetChanged;
-            if(gatedLod && !view.pending)LodDeferred++;
-            if(!view.pending && needsSort && !gatedLod){
+            if(!view.pending && needsSort){
                 float scale=(bins.Length-1)/(2*span);
 #if UNITY_EDITOR_WIN
                 if(lod!=null && !scene){
