@@ -130,6 +130,63 @@ static class RoomTurnChecks
         Near(Snap(ref turn,1,45),45,"custom snap");
         Console.WriteLine("PASS vertical separation, snap thresholds, hold and rearm");
     }
+    static void Tunneling()
+    {
+        foreach (int hz in new[] {30, 60, 72, 90, 120})
+        {
+            float dt = 1f / hz;
+            int frame = 0;
+            var policy = new TunnelingPolicy();
+            float previous = 0;
+            foreach (var level in new[] {TunnelingLevel.Low, TunnelingLevel.High})
+            {
+                Near(policy.Sample(frame++, dt, level), 0, "stationary headset");
+                policy.Turn(frame, RoomTurnMode.Snap, 30f);
+                Near(policy.Sample(frame++, dt, level), 0, "snap alone");
+                // A zero displacement at a room boundary must not activate it.
+                policy.Translation(frame, 0, dt);
+                Near(policy.Sample(frame++, dt, level), 0, "blocked translation");
+                int enter = (int)Math.Ceiling(.15 * hz);
+                for (int i = 0; i < enter; ++i)
+                {
+                    float distance = .55f * dt;
+                    policy.Translation(frame, distance * distance, dt);
+                    float fade = policy.Sample(frame, dt, level);
+                    Check(fade >= previous && fade <= 1, "monotone entry");
+                    Near(policy.Sample(frame++, dt, level), fade, "both eyes share one step");
+                    previous = fade;
+                }
+                Near(previous, 1, "150ms fade in");
+                policy.Turn(frame, RoomTurnMode.Smooth, -60 * dt);
+                Near(policy.Sample(frame++, dt, level), 1, "walk to smooth turn");
+                for (int i = 0; i < Math.Ceiling(.30 * hz); ++i)
+                {
+                    float fade = policy.Sample(frame++, dt, level);
+                    Check(fade <= previous && fade >= 0, "monotone exit");
+                    previous = fade;
+                }
+                Near(previous, 0, "300ms fade out");
+            }
+        }
+
+        var v = new TunnelingPolicy();
+        v.Turn(1, RoomTurnMode.Smooth, .2f);
+        float start = v.Sample(1, Dt, TunnelingLevel.Low);
+        Check(start > 0 && start < 1, "smooth yaw ramps up");
+        float release = v.Sample(2, Dt, TunnelingLevel.Low);
+        Check(release > 0 && release < start, "short push releases immediately");
+        v.Translation(3, .001f, Dt);
+        Check(v.Sample(3, Dt, TunnelingLevel.Low) > release, "resume during release");
+        Near(v.Sample(4, Dt, TunnelingLevel.Off), 0, "off clears envelope");
+        v.Translation(5, 1, Dt);
+        Near(v.Sample(6, Dt, TunnelingLevel.Low), 0, "skipped render ignores old motion");
+        v.Turn(7, RoomTurnMode.Smooth, 2);
+        Near(v.Sample(7, 3f, TunnelingLevel.Low), 7f/27, "hitch cap");
+        v = default;
+        Near(v.Sample(8, Dt, TunnelingLevel.High), 0, "reset after focus loss");
+        Console.WriteLine("PASS tunneling: Off/Low/High, stereo timing at 30/60/72/90/120 Hz, snap, boundary, pause and restart");
+    }
+
     static void Allocations(){
         var turn=new RoomTurnPolicy();
         for(int i=0;i<20;i++)Smooth(ref turn,1);
@@ -148,6 +205,7 @@ static class RoomTurnChecks
         Analog();
         Interruptions();
         VerticalAndSnap();
+        Tunneling();
         Allocations();
     }
 }

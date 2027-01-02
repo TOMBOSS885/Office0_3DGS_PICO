@@ -15,6 +15,10 @@ namespace RoomXR
         public Transform spawn;
         public GaussianViewer viewer;
         [Min(.05f)] public float walkSpeed=1.1f;
+        [Header("VR 舒适度 · 移动暗角")]
+        [Tooltip("Off 关闭，Low 轻度，High 加强。虚拟移动或平滑旋转时视野边缘渐暗，停止后恢复。分段转向和真实转头不触发。")]
+        public TunnelingLevel tunneling = TunnelingLevel.Low;
+        readonly RoomVignette vignette = new RoomVignette();
         // Old scenes can serialize turnMode=0 (Smooth). Start the new preference
         // at Snap without changing enum values or rewriting the scene on load.
         [SerializeField, Tooltip("默认 Snap。左右推一次转一个固定角度，回中后再推。Smooth 为连续转向。")]
@@ -51,16 +55,22 @@ namespace RoomXR
 #if UNITY_EDITOR_WIN
         public int TurnFrames {get; private set;}
         public double TurnTravel {get; private set;}
-        (RoomTurnMode mode,float speed,float ease,float snap,float deadzone) describedTurn;
+        (RoomTurnMode mode,float speed,float ease,float snap,float deadzone,TunnelingLevel level) describedTurn;
         string turnDescription;
         public string TurnDescription {
             get{
-                var config=(turnMode,turnDegreesPerSecond,turnEaseSeconds,snapDegrees,stickDeadzone);
+                var config=(turnMode,turnDegreesPerSecond,turnEaseSeconds,snapDegrees,stickDeadzone,tunneling);
                 if(turnDescription==null || config!=describedTurn){
                     describedTurn=config;
                     turnDescription=turnMode==RoomTurnMode.Snap
                         ? System.FormattableString.Invariant($"分段转向 {snapDegrees:0.##}°   回中后再推")
                         : System.FormattableString.Invariant($"平滑 {turnDegreesPerSecond:0.##}°/秒   缓入 {turnEaseSeconds*1000f:0.#} ms   死区 {stickDeadzone:0.###}");
+                    turnDescription += tunneling switch
+                    {
+                        TunnelingLevel.Low => "   移动暗角 轻度",
+                        TunnelingLevel.High => "   移动暗角 加强",
+                        _ => "   移动暗角 关闭"
+                    };
                 }
                 return turnDescription;
             }
@@ -90,10 +100,39 @@ namespace RoomXR
                 Frame(viewer.SceneBounds);
             else if(!IsXR)ResetView();
         }
+        void CancelNavigation()
+        {
+            turn.Cancel();
+            vignette.Motion = default;
+        }
+
+        void OnEnable() => Camera.onPreCull += BeforeCull;
+
+        void OnDisable()
+        {
+            Camera.onPreCull -= BeforeCull;
+            turn.Cancel();
+            vignette.Release();
+        }
+
+        // Hand walking can run after navigation in LateUpdate. Consume it
+        // together with stick motion here, immediately before the XR draw.
+        void BeforeCull(Camera camera)
+        {
+            if (camera != head) return;
+            if (!IsXR || !camera.stereoEnabled || paused || !Application.isFocused)
+            {
+                vignette.Motion = default;
+                return;
+            }
+            vignette.Draw(camera, tunneling);
+        }
+
         void InspectXR(){
             displays.Clear();SubsystemManager.GetSubsystems(displays);
             IsXR=displays.Exists(d=>d.running);
-            if(!IsXR)turn.Cancel();
+            if (!IsXR) CancelNavigation();
+            else if (tunneling != TunnelingLevel.Off) vignette.Prepare();
 #if UNITY_EDITOR
             // With no HMD, a pose driver can otherwise reset mouse look at BeforeRender.
             if(head && head.TryGetComponent<UnityEngine.InputSystem.XR.TrackedPoseDriver>(out var driver))
@@ -102,7 +141,7 @@ namespace RoomXR
             lastCheck=Time.unscaledTime;
         }
         public void Frame(Bounds bounds){
-            turn.Cancel();
+            CancelNavigation();
             if(!head)return;
             externalFrame=true;
             var radius=Mathf.Max(.12f,bounds.extents.magnitude);
@@ -119,7 +158,7 @@ namespace RoomXR
             transform.position+=eye-head.transform.position;
         }
         public void ResetView(){
-            turn.Cancel();
+            CancelNavigation();
             if(viewer && viewer.autoFrameNewFiles && viewer.cloud && viewer.cloud!=viewer.stagedCloud){Frame(viewer.SceneBounds);return;}
             externalFrame=false;
             if(!spawn||!head)return;
@@ -157,16 +196,15 @@ namespace RoomXR
             return true;
         }
         void OnApplicationFocus(bool focused){
-            if(!focused)turn.Cancel();
+            if (!focused) CancelNavigation();
 #if UNITY_ANDROID && !UNITY_EDITOR
             pinchTimer=0;previousPinch=0;
 #endif
         }
         void OnApplicationPause(bool value){
             paused=value;
-            if(paused)turn.Cancel();
+            if (paused) CancelNavigation();
         }
-        void OnDisable()=>turn.Cancel();
 #if UNITY_ANDROID && !UNITY_EDITOR
         static bool Pinch(Unity.XR.PXR.HandType side){
             var aim=new Unity.XR.PXR.HandAimState();
@@ -177,13 +215,13 @@ namespace RoomXR
         }
 #endif
         void Update(){
-            if(!head){turn.Cancel();return;}
+            if(!head){CancelNavigation();return;}
             if(Time.unscaledTime-lastCheck>1)InspectXR();
             float dt=Mathf.Min(.055f,Time.unscaledDeltaTime);
             var view=head.transform;
             Vector2 move=Vector2.zero;float vertical=0,speed=walkSpeed;
             if(IsXR){
-                if(paused || !Application.isFocused){turn.Cancel();return;}
+                if(paused || !Application.isFocused){CancelNavigation();return;}
 #if UNITY_ANDROID && !UNITY_EDITOR
                 if(handInputEnabled && Unity.XR.PXR.PXR_HandTracking.GetActiveInputDevice()==Unity.XR.PXR.ActiveInputDevice.HandTrackingActive){
                     turn.Cancel();
@@ -223,6 +261,7 @@ namespace RoomXR
                         snapDegrees,allowVerticalMotion,out vertical);
                     if(yaw!=0){
                         transform.RotateAround(view.position,Vector3.up,yaw);
+                        vignette.Motion.Turn(Time.frameCount, turnMode, yaw);
 #if UNITY_EDITOR_WIN
                         TurnFrames++;
                         TurnTravel+=Mathf.Abs(yaw);
@@ -268,6 +307,7 @@ namespace RoomXR
                 delta=aim-pos;
             }
             transform.position+=delta;
+            if (IsXR) vignette.Motion.Translation(Time.frameCount, delta.sqrMagnitude, Time.unscaledDeltaTime);
         }
         void OnGUI(){
             if(IsXR||!desktopOverlay||!viewer)return;
