@@ -38,7 +38,7 @@ namespace RoomXR
         public void ReopenPreview() => UpdateVideo(true);
         public string Progress => server?.Progress;
         string partial;
-        public string Partial => server?.Partial ?? partial;
+        public string Partial => partial ?? server?.Partial;
         public int DrawnVersion { get; private set; }
         internal RgbdCompletion VideoResult => preview?.Result;
         internal ulong AppliedSourceFrame { get; private set; } = ulong.MaxValue;
@@ -110,8 +110,12 @@ namespace RoomXR
         {
             try
             {
-                preview?.Update(server, receiver?.VideoSession, reopen);
-                if (stopServerAt == 0 && (Finished || receiver?.Complete == true))
+                // Read completion before the session ID. After the receiver is
+                // released the drawn map retains the final UUID for a delayed switch.
+                bool ending = Finished || receiver?.Complete == true;
+                string videoSession = Finished ? viewer.LiveId : receiver?.VideoSession;
+                if (preview != null && !preview.Update(server, videoSession, reopen)) return;
+                if (stopServerAt == 0 && ending)
                 {
                     preview?.Complete(receiver?.FinalSourceFrame ?? AppliedSourceFrame);
                     stopServerAt = Now + 4000;
@@ -217,7 +221,8 @@ namespace RoomXR
                         }
                         return;
                     }
-                    if (receiver.Partial) partial = $"建图提前中断，已绘制最后有效版 v{DrawnVersion}，可继续探索。";
+                    if (receiver.Partial)
+                        partial = (server?.Partial ?? "建图提前中断。") + $" 已绘制最后有效版 v{DrawnVersion}，可继续探索。";
                     Finished = true;
                     ReleaseInput(receiver.Partial ? "partial" : "complete");
                     viewer.ReleaseLiveBuffers();
@@ -259,7 +264,9 @@ namespace RoomXR
                 receiver = null;
             }
             pending = null;
-            if (reason != "complete")
+            // The final valid map stays interactive after tracking loss too.
+            // Let the preview drain and the local sender stop via UpdateVideo.
+            if (reason != "complete" && reason != "partial")
             {
                 preview?.Dispose();
                 preview = null;

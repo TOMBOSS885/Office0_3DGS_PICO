@@ -15,14 +15,14 @@ if (!$EditorData -or !(Test-Path -LiteralPath "$EditorData/DotNetSdkRoslyn/csc.d
 }
 $runtime = "$root/Assets/Office0/Runtime"
 $framework = "$EditorData/MonoBleedingEdge/lib/mono/4.5"
-function Invoke-RoomOfflineCheck([string]$Name, [string[]]$Sources) {
+function Invoke-RoomOfflineCheck([string]$Name, [string[]]$Sources, [string[]]$CheckArgs = @()) {
     $exe = Join-Path ([IO.Path]::GetTempPath()) ("$Name-" + [Guid]::NewGuid().ToString('N') + '.exe')
     try {
         $refs = @("/r:$framework/mscorlib.dll","/r:$framework/System.dll","/r:$framework/System.Core.dll",
                   "/r:$framework/Facades/netstandard.dll")
         & "$EditorData/NetCoreRuntime/dotnet.exe" "$EditorData/DotNetSdkRoslyn/csc.dll" /nologo /target:exe /parallel- /warnaserror+ /optimize+ /nostdlib /define:UNITY_EDITOR_WIN "/out:$exe" @refs @Sources
         if ($LASTEXITCODE) { throw "$Name compilation failed" }
-        & "$EditorData/MonoBleedingEdge/bin/mono.exe" $exe
+        & "$EditorData/MonoBleedingEdge/bin/mono.exe" $exe @CheckArgs
         if ($LASTEXITCODE) { throw "$Name failed" }
     } finally {
         if (Test-Path -LiteralPath $exe) { Remove-Item -LiteralPath $exe }
@@ -76,6 +76,12 @@ Invoke-RoomOfflineCheck MapperChecks @(
     "$runtime/Stream/LocalMapper.cs", "$runtime/Stream/MapperProgress.cs", "$runtime/Stream/LocalMapServer.cs",
     "$root/Assets/Editor/MapMonitorLines.cs", "$PSScriptRoot/GaussianStream/tests/csharp/MapperChecks.cs"
 )
+Invoke-RoomOfflineCheck PreviewSwitchChecks @(
+    "$runtime/Stream/RgbdPreview.cs", "$runtime/Stream/RgbdCompletion.cs",
+    "$runtime/Stream/GaussianProtocol.cs", "$runtime/Stream/GaussianReceiver.cs",
+    "$runtime/Stream/LocalMapServer.cs", "$runtime/Stream/LocalMapper.cs", "$runtime/Stream/MapperProgress.cs",
+    "$PSScriptRoot/GaussianStream/tests/csharp/PreviewSwitchChecks.cs"
+) @($Python)
 Invoke-RoomOfflineCheck InteractionWriterChecks @(
     "$runtime/InteractionMirror.cs", "$runtime/InteractionWriter.cs", "$PSScriptRoot/LivePreview/InteractionWriterChecks.cs"
 )

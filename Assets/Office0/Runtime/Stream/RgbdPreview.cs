@@ -20,7 +20,8 @@ namespace RoomXR
         volatile string state;
         volatile RgbdCompletion result;
         bool attempted, complete;
-        double nextPoll;
+        const int ExitGraceMs = 750;
+        double nextPoll, retireDeadline;
 
         public string Status => state;
         public bool CanReopen => attempted && !complete && process == null;
@@ -49,21 +50,23 @@ namespace RoomXR
             log.Video("STATE " + text);
         }
 
-        public void Update(LocalMapServer sender, string session, bool reopen = false)
+        // False means the next session is still waiting for its predecessor
+        // to exit. Tick keeps drawing the map and retries with the latest UUID.
+        public bool Update(LocalMapServer sender, string session, bool reopen = false)
         {
-            if (complete) return;
+            if (complete) return true;
             int port = local ? sender?.VideoPort ?? 0 : configuredPort;
-            if (string.IsNullOrEmpty(session)) return;
+            if (string.IsNullOrEmpty(session)) return false;
             if (port == 0)
             {
                 if (state == "等待地图会话") Report("未发现视频通道，请检查发送日志");
-                return;
+                return true;
             }
             if (local && sender.VideoSession != session)
                 throw new InvalidDataException("相机图像与地图会话不匹配");
-            if (session != startedFor)
+            if (session != startedFor || retireDeadline > 0)
             {
-                Close();
+                if (!RetirePrevious()) return false;
                 startedFor = session;
                 attempted = false;
             }
@@ -73,11 +76,11 @@ namespace RoomXR
                 if (process != null && process.HasExited)
                 {
                     bool ok = process.ExitCode == 0;
-                    Close();
+                    Close(wait: false);
                     Report(ok ? "已关窗，地图继续" : "窗口启动失败，请检查 Python、Pillow 和 Tk");
                 }
             }
-            if (process != null || (attempted && !reopen)) return;
+            if (process != null || (attempted && !reopen)) return true;
             attempted = true;
             var script = Path.Combine(root, "Tools", "GaussianStream", "rgbd_preview.py");
             if (!File.Exists(script)) throw new FileNotFoundException("缺少 rgbd_preview.py");
@@ -103,6 +106,26 @@ namespace RoomXR
             process.Start();
             process.BeginOutputReadLine();
             process.BeginErrorReadLine();
+            return true;
+        }
+
+        bool RetirePrevious()
+        {
+            if (process == null) return true;
+            if (retireDeadline == 0)
+            {
+                lock (reportGate)
+                {
+                    retireDeadline = GaussianProtocol.NowMs + ExitGraceMs;
+                    result = null;
+                }
+                Report("正在切换 RGB-D 会话");
+                RequestClose(process);
+            }
+            if (!process.HasExited && GaussianProtocol.NowMs < retireDeadline) return false;
+            Close(wait: false);
+            retireDeadline = 0;
+            return true;
         }
 
         void Output(object sender, DataReceivedEventArgs e)
@@ -111,7 +134,7 @@ namespace RoomXR
             lock (reportGate)
             {
                 // Ignore delayed output after a reopen, even within the same session.
-                if (sender != process) return;
+                if (sender != process || retireDeadline > 0) return;
                 RecordLine(e.Data);
             }
         }
@@ -149,7 +172,14 @@ namespace RoomXR
             catch (Exception e) { log.Video("WAIT " + e.Message); }
         }
 
-        void Close()
+        static void RequestClose(Process child)
+        {
+            try { child.StandardInput.Close(); }
+            catch (IOException) { }
+            catch (InvalidOperationException) { }
+        }
+
+        void Close(bool wait)
         {
             var child = process;
             if (child == null) return;
@@ -157,8 +187,8 @@ namespace RoomXR
             {
                 if (!child.HasExited)
                 {
-                    try { child.StandardInput.Close(); } catch (IOException) { }
-                    if (!child.WaitForExit(750)) child.Kill();
+                    if (wait) RequestClose(child);
+                    if (!wait || !child.WaitForExit(ExitGraceMs)) child.Kill();
                 }
             }
             catch (InvalidOperationException) { }
@@ -170,7 +200,7 @@ namespace RoomXR
             }
         }
 
-        public void Dispose() => Close();
+        public void Dispose() => Close(wait: true);
     }
 }
 #endif
