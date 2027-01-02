@@ -268,6 +268,9 @@ namespace RoomXR
                     // replacing data or changing the per-block revision stamps.
                     if (h.Kind == Kind.Snapshot && h.Revision == revision)
                     {
+                        // A failed prior connection may have announced a
+                        // different camera without publishing its first map.
+                        videoSession = h.Session;
                         synced = true;
                         status = "接收中";
                     }

@@ -71,6 +71,9 @@ namespace RoomXR
             internal float[] Pose;
             internal Block[] Blocks;
             internal int Count;
+            // Keep the last known source across unlabelled corrections. The
+            // actual header still reports unknown to the renderer and recorder.
+            internal ulong KnownFrame = ulong.MaxValue, KnownUs = ulong.MaxValue;
         }
 
         const int HeaderBytes = 40, PoseBytes = 60, MaxBlocks = 65536;
@@ -205,7 +208,8 @@ namespace RoomXR
                 throw new InvalidDataException("GSP invalid header " + h);
             if (h.Kind == Kind.Heartbeat || h.Kind == Kind.Complete)
             {
-                if (h.BaseRevision != h.Revision || h.BlockCount != 0 || h.PayloadBytes != 0)
+                int maxTag = h.V2 && h.Kind == Kind.Complete ? 1 : 0;
+                if (h.Tag > maxTag || h.BaseRevision != h.Revision || h.BlockCount != 0 || h.PayloadBytes != 0)
                     throw new InvalidDataException("GSP invalid control " + h);
                 return h;
             }
@@ -303,12 +307,25 @@ namespace RoomXR
             if (!snapshot && (h.Kind != Kind.Delta || current == null ||
                 h.Session != current.Header.Session || h.BaseRevision != current.Header.Revision))
                 throw new InvalidDataException("GSP missing delta base");
+            bool sameSession = current != null && current.Header.Session == h.Session;
+            ulong lastFrame = sameSession ? current.KnownFrame : ulong.MaxValue;
+            ulong lastUs = sameSession ? current.KnownUs : ulong.MaxValue;
+            if (h.SourceFrame != ulong.MaxValue && h.SourceUs != ulong.MaxValue)
+            {
+                if (lastFrame != ulong.MaxValue && (lastFrame != h.SourceFrame || lastUs != h.SourceUs) &&
+                    (h.SourceFrame <= lastFrame || h.SourceUs <= lastUs))
+                    throw new IOException("GSP source regressed or inconsistent");
+                lastFrame = h.SourceFrame;
+                lastUs = h.SourceUs;
+            }
             // Budget the whole transaction before reading any variable-sized data.
             // Include byte arrays, block objects, bounds, and the merged reference index.
             int oldSize = snapshot ? 0 : current.Blocks.Length;
             int remaining = h.PayloadBytes - h.TraceBytes - (snapshot ? PoseBytes : 0);
             using var budget = Reserve(512L + 256L * h.BlockCount + 8L * oldSize + remaining);
             float[] pose = snapshot ? ReadPose(stream) : current.Pose;
+            if (snapshot && sameSession && !pose.AsSpan().SequenceEqual(current.Pose))
+                throw new IOException("GSP alignment changed within one session");
             var changes = new Block[h.BlockCount];
             int left = h.ChangedPoints;
             for (int k = 0; k < changes.Length; k++)
@@ -337,7 +354,8 @@ namespace RoomXR
             for (int i = 1; i < changes.Length; i++)
                 if (changes[i].Id == changes[i - 1].Id) throw new InvalidDataException("GSP duplicate block ID");
             CheckStop();
-            var map = new Map { Header = h, Pose = pose, Blocks = changes, Count = h.ChangedPoints };
+            var map = new Map { Header = h, Pose = pose, Blocks = changes, Count = h.ChangedPoints,
+                                KnownFrame = lastFrame, KnownUs = lastUs };
             if (!snapshot) Merge(map, current);
             return map;
         }

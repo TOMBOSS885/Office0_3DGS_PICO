@@ -162,6 +162,9 @@ internal static class ReceiverTests
             BadControl(Set(Packet(A, kind, 5), 32, 1));
             BadControl(Set(Packet(A, kind, 5), 36, 1));
         }
+        BadControl(Packet(A, 3, 5, 1));
+        BadControl(V2(Packet(A, 3, 5, 2), 5));
+        BadControl(V2(Packet(A, 4, 5, 1), 5));
         var original = p.Flatten(m, null);
         Range(original, 1, uint.MaxValue, 1, 2, 5);
         Check(original.Count == 3 && original.Centers[0] == -8, "failed transaction mutated base");
@@ -696,6 +699,57 @@ internal static class ReceiverTests
         return s.ToArray();
     }
 
+    static byte[] WithSource(byte[] packet, ulong id, ulong stamp)
+    {
+        Buffer.BlockCopy(BitConverter.GetBytes(id), 0, packet, 40, 8);
+        Buffer.BlockCopy(BitConverter.GetBytes(stamp), 0, packet, 48, 8);
+        return packet;
+    }
+
+    static void SourceCursor()
+    {
+        var decoder = new GaussianProtocol(4, null, () => false);
+        byte[] Snapshot(string session, int rev, ulong id, ulong stamp) =>
+            WithSource(V2(Packet(session, 1, rev, 0, (1, 1, 2)), 0), id, stamp);
+        var map = Decode(decoder, Snapshot(A, 1, 10, 500));
+        map = Decode(decoder, WithSource(V2(Packet(A, 2, 2, 3, (1, 1, 3)), 1), 10, 500), map);
+        map = Decode(decoder, Snapshot(A, 3, ulong.MaxValue, ulong.MaxValue), map);
+        Check(map.Header.SourceFrame == ulong.MaxValue, "invented unknown frame");
+        foreach (var bad in new[] {
+            Snapshot(A, 4, 9, 600), Snapshot(A, 4, 11, 500), Snapshot(A, 4, 10, 600),
+            WithSource(V2(Packet(A, 2, 4, 3, (1, 1, 4)), 3), 11, 400),
+            Set(Snapshot(A, 4, 11, 600), 60, BitConverter.SingleToInt32Bits(9f)) })
+        {
+            try { Decode(decoder, bad, map); throw new Exception("inconsistent source accepted"); }
+            catch (IOException e) { Check(e.Message.Contains("GSP"), "unexpected read error"); }
+        }
+        Check(Decode(decoder, Snapshot(A, 4, 13, 600), map).Header.SourceFrame == 13, "valid progress");
+        Check(Decode(decoder, Snapshot(B, 1, 0, 0), map).Header.SourceFrame == 0, "fresh clock");
+        Console.WriteLine("PASS GSP2 source order, refinements, unknown source, fixed alignment and session reset");
+    }
+
+    static void ReconnectCamera()
+    {
+        using var s = new Peer();
+        byte[] first = WithSource(V2(Packet(A, 1, 1, 0, (1, 1, 2)), 0), 10, 500);
+        s.Send(first);
+        s.Rx.Recycle(s.Take());
+        s.Send(WithSource(V2(Packet(A, 2, 2, 1, (1, 1, 3)), 1), 11, 490));
+        s.Until(() => s.Lines("source regressed") == 1, "no resync on clock regression");
+        Check(s.Rx.Revision == 1 && s.Rx.Received == 1, "regression escaped");
+        s.Accept();
+        s.Send(V2(Packet(B, 4, 0), 0));
+        s.Until(() => s.Rx.VideoSession == B, "camera announcement");
+        s.Drop();
+        s.Accept();
+        s.Send(first);
+        s.Send(V2(Packet(A, 3, 1), 1));
+        s.Until(() => s.Rx.Complete, "equal snapshot did not resume");
+        Check(s.Rx.Session == A && s.Rx.VideoSession == A && s.Rx.Received == 1 &&
+              s.Rx.FinalSourceFrame == 10, "stale preview session or duplicate after reconnect");
+        Console.WriteLine("PASS clock resync and equal-snapshot reconnect restores matching RGB-D session");
+    }
+
     static void CompactCases(bool offline)
     {
         var decoder = new GaussianProtocol(4, null, () => false);
@@ -775,11 +829,13 @@ internal static class ReceiverTests
             VideoCompletion();
             DecodeCases();
             ConfiguredLimit();
+            SourceCursor();
             bool offline = Array.IndexOf(args, "--offline") >= 0;
             CompactCases(offline);
             Growth();
             if (offline) return 0;
             CameraBeforeMap();
+            ReconnectCamera();
             SlowConsumer();
             Pressure();
             SlowPoll();

@@ -319,6 +319,7 @@ class MapState:
         self._map: dict[int, Block] = {}
         self._changed_at: dict[int, int] = {}
         self._reset_at = 0
+        self._last_source = None
         self._snapshot: Packet | None = None
         self._delta: Packet | None = None
         self._done = False
@@ -376,6 +377,12 @@ class MapState:
                 raise OverflowError("start a new session before revision overflow")
             if base_revision is not None and base != base_revision:
                 raise ValueError(f"stale base {base_revision}, expected {base}")
+            # Repeated refinements of a single input are valid. A newer
+            # revision cannot undo the source cursor, even across snapshots.
+            if UNKNOWN not in source and self._last_source is not None:
+                last_id, last_us = self._last_source
+                if source != self._last_source and (source[0] <= last_id or source[1] <= last_us):
+                    raise ValueError(f"map source regressed or inconsistent: {self._last_source} -> {source}")
             rev = base + 1
             delta = None
             if kind == Kind.DELTA:
@@ -412,6 +419,8 @@ class MapState:
             if not delta:
                 self._reset_at = rev
             self._map, self._snapshot, self._delta = updated, snapshot, delta
+            if UNKNOWN not in source:
+                self._last_source = source
             self._changed.notify_all()
             return rev
 

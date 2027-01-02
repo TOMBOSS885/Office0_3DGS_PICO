@@ -82,7 +82,8 @@ class PreviewFeed:
         self.discarded = 0
         self.skipped_display = 0
         self.decode_errors = 0
-        self.last_id = -1
+        self.last_id = self.last_stamp = -1
+        self.clock_errors = 0
         self.bytes = 0
 
     def finish(self, target=None):
@@ -116,7 +117,14 @@ class PreviewFeed:
                         if frame.frame_id <= self.last_id:
                             self.discarded += 1
                             continue
-                        self.last_id = frame.frame_id
+                        if frame.timestamp_us <= self.last_stamp:
+                            self.clock_errors += 1
+                            self.discarded += 1
+                            if self.clock_errors == 1:
+                                print(f"WAIT RGB-D 时间戳未递增，忽略帧 {frame.frame_id}", flush=True)
+                            self.status = "相机时间戳异常"
+                            continue
+                        self.last_id, self.last_stamp = frame.frame_id, frame.timestamp_us
                         self.received += 1
                         if replace_latest(self.pending, (frame, now)):
                             self.discarded += 1
@@ -354,7 +362,8 @@ def show(args, feed):
     print(f"CLOSED shown={shown} last={current[0] if current else -1} received={feed.received} "
           f"discarded={feed.discarded + feed.decode_errors + feed.skipped_display} bytes={feed.bytes} "
           f"session={feed.session.hex} timestampUs={current[2] if current else -1} "
-          f"result={result} decodeErrors={feed.decode_errors} skippedDisplay={feed.skipped_display}", flush=True)
+          f"result={result} decodeErrors={feed.decode_errors} skippedDisplay={feed.skipped_display} "
+          f"clockErrors={feed.clock_errors}", flush=True)
 
 
 def main():

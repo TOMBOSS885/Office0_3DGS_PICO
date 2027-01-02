@@ -190,6 +190,23 @@ class StateTests(unittest.TestCase):
         state.publish_delta([block(2, value=30)])
         self.assertEqual(state.packet_after(3,known={1,2,4,6}).kind,1)
 
+    def test_map_source_cursor_survives_unknown_updates_and_rejected_transactions(self):
+        state = gs.MapState(POSE, max_points=2)
+        state.publish_snapshot([block(1)], source=(10, 500))
+        state.publish_delta([block(1, value=2)], gs.Tag.CORRECT, source=(10, 500))
+        state.publish_delta([block(2)])
+        before = state.packet_after(0)
+        self.assertEqual(before.source, (gs.UNKNOWN, gs.UNKNOWN))
+        for bad in ((9, 400), (9, 550), (11, 400), (10, 510), (11, 500)):
+            for publish in (state.publish_delta, state.publish_snapshot):
+                with self.assertRaisesRegex(ValueError, "source"):
+                    publish([block(1)], source=bad)
+                self.assertIs(before, state.packet_after(0))
+        with self.assertRaisesRegex(ValueError, "point limit"):
+            state.publish_delta([block(3)], source=(99, 900))
+        self.assertEqual(state.publish_delta([block(1)], source=(12, 550)), 4)
+        self.assertEqual(state.packet_after(1, known={1}).source, (12, 550))
+
     def test_atomic_reject_and_recovery(self):
         s = gs.MapState(POSE, max_points=2)
         self.assertIsNone(s.packet_after(0))

@@ -116,6 +116,29 @@ class PreviewTests(unittest.TestCase):
         worker.join(timeout=2)
         self.assertFalse(worker.is_alive())
 
+    def test_clock_rewind_does_not_replace_valid_pair_or_consume_frame_id(self):
+        sid = uuid.uuid4()
+        with RgbdServer(sid, port=0, fps=60) as video:
+            feed = preview.PreviewFeed("127.0.0.1", video.port, sid, 12)
+            worker = threading.Thread(target=feed.receive, daemon=True)
+            worker.start()
+            try:
+                video.publish_arrays(4, 400, *pair(), 1000)
+                self.assertEqual(feed.pending.get(timeout=2)[0].frame_id, 4)
+                video.publish_arrays(5, 300, *pair(), 1000)
+                until = time.monotonic() + 2
+                while not feed.clock_errors and time.monotonic() < until:
+                    time.sleep(.005)
+                self.assertEqual((feed.clock_errors, feed.last_id, feed.received), (1, 4, 1))
+                self.assertTrue(feed.pending.empty())
+                video.publish_arrays(5, 500, *pair(), 1000)
+                self.assertEqual(feed.pending.get(timeout=2)[0].timestamp_us, 500)
+                self.assertEqual((feed.last_id, feed.received, feed.discarded), (5, 2, 1))
+            finally:
+                feed.stop.set()
+        worker.join(timeout=2)
+        self.assertFalse(worker.is_alive())
+
     def test_real_array_api_and_final_pair_at_low_display_rate(self):
         sid = uuid.uuid4()
         with RgbdServer(sid, port=0, fps=30) as video:
