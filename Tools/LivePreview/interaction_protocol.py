@@ -29,6 +29,36 @@ def vector(row, key, axes="xyz"):
         raise ValueError(f"invalid {key}")
 
 
+def validate_selection(row):
+    """Match the confirmation to the exact hit recorded by PreviewPointing."""
+    vector(row, "selectedWorld")
+    vector(row, "selectedModel")
+    source = row.get("source")
+    pinch = row["byGesture"]
+    if not row["ready"]:
+        raise ValueError("selection before map ready")
+    if source in ("LeftRay", "RightRay"):
+        hand = row["left" if source == "LeftRay" else "right"]
+        if pinch or not hand["tracked"] or hand.get("hit") is not True:
+            raise ValueError("invalid controller confirmation")
+        vector(hand, "target")
+        target = hand["target"]
+    elif source == "RightHandRay":
+        if not pinch or not row["gestureHit"]:
+            raise ValueError("invalid hand confirmation")
+        target = row["handTarget"]
+    elif source in ("Eyes", "HeadForward"):
+        if not row["gazeHit"] or (source == "HeadForward") != (row["gazeMode"] == "head"):
+            raise ValueError("invalid gaze confirmation")
+        if pinch and not row["leftHand"]["tracked"]:
+            raise ValueError("missing gaze confirmation hand")
+        target = row["gazeTarget"]
+    else:
+        raise ValueError("unknown selection source")
+    if any(row["selectedWorld"][axis] != target[axis] for axis in "xyz"):
+        raise ValueError("selected world point differs from hit")
+
+
 def validate_observation(row):
     """Check fields used for analysis, allowing early v1 without controller ray vectors."""
     for key in ("ready", "live", "gazeHit", "gestureHit", "byGesture"):
@@ -61,19 +91,8 @@ def validate_observation(row):
         if not row["rightHand"]["tracked"]:
             raise ValueError("hand ray hit without a tracked hand")
         vector(row, "handTarget")
-    if row["kind"] != "select":
-        return
-    vector(row, "selectedWorld")
-    vector(row, "selectedModel")
-    hits = {
-        "Eyes": row["gazeHit"] and row["gazeMode"] in ("usb", "xr"),
-        "HeadForward": row["gazeHit"] and row["gazeMode"] == "head",
-        "RightHandRay": row["gestureHit"] and row["rightHand"]["tracked"] and row["byGesture"],
-        "LeftRay": row["left"]["tracked"] and row["left"].get("hit") is True,
-        "RightRay": row["right"]["tracked"] and row["right"].get("hit") is True,
-    }
-    if not row["ready"] or not isinstance(row.get("source"), str) or not hits.get(row["source"]):
-        raise ValueError("selection does not match the tracked source")
+    if row["kind"] == "select":
+        validate_selection(row)
 
 
 def parse(data):
@@ -119,6 +138,31 @@ class Trial:
         self.last_us = -1
         self.counts = collections.Counter()
         self.sources = collections.Counter()
+        self.gesture_selections = 0
+        self.map_conflicts = 0
+        self._map = self._revision = self._source = self._last_known = None
+
+    def _accept_map(self, row):
+        # A map update can be coalesced, or refine the same source frame.
+        # Only one active map is needed, including across pause markers.
+        revision = row["revision"]
+        source = row["inputFrame"], row["inputUs"]
+        if not row["live"]:
+            return revision == 0 and source == (-1, -1)
+        if self._map == row["map"]:
+            if revision == self._revision:
+                return source == self._source
+            if revision < self._revision:
+                return False
+            if -1 not in source and self._last_known and source != self._last_known:
+                if source[0] <= self._last_known[0] or source[1] <= self._last_known[1]:
+                    return False
+        else:
+            self._last_known = None
+        self._map, self._revision, self._source = row["map"], revision, source
+        if -1 not in source:
+            self._last_known = source
+        return True
 
     def accept(self, data):
         try:
@@ -141,6 +185,10 @@ class Trial:
         if self.counts["end"] or row["dropped"] < self.dropped:
             self.invalid += 1
             return None
+        if row["kind"] not in CONTROL and not self._accept_map(row):
+            self.map_conflicts += 1
+            self.invalid += 1
+            return None
         self.max_bytes = max(self.max_bytes, len(data))
         self.dropped = row["dropped"]
         self.gaps += row["seq"] - self.last - 1
@@ -156,6 +204,7 @@ class Trial:
                 self.channels["hands"] += 1
         if row["kind"] == "select":
             self.sources[row["source"]] += 1
+            self.gesture_selections += int(row["byGesture"])
         return row
 
     def summary(self):
@@ -164,5 +213,6 @@ class Trial:
         return dict(trial=self.id, simulated=self.simulated, max_bytes=self.max_bytes,
                     records=sum(self.counts.values()), missing=self.gaps, dropped=self.dropped,
                     stale=self.old, foreign=self.foreign, invalid=self.invalid, before_start=self.before_start,
-                    kinds=self.counts, sources=self.sources, **self.channels,
+                    kinds=self.counts, sources=self.sources, gesture_selections=self.gesture_selections,
+                    map_conflicts=self.map_conflicts, **self.channels,
                     continuous=continuous, complete=continuous and self.channels["observations"] > 0)

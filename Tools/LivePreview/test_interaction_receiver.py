@@ -94,12 +94,49 @@ class ReceiverTests(unittest.TestCase):
         self.trial.accept(packet(2,"sample",gazeMode="head",left=dict(tracked=True)))
         self.trial.accept(packet(3,"pause"))
         self.trial.accept(packet(4,"select",source="Eyes",gazeMode="usb",gazeHit=True,
-                                 eyesLocal=dict(x=0,y=0,z=1)))
+                                 leftHand=dict(tracked=True), eyesLocal=dict(x=0,y=0,z=1)))
         self.trial.accept(packet(5,"end"))
         result = self.trial.summary()
         self.assertTrue(result["complete"])
         self.assertEqual((result["observations"], result["eyes"], result["controllers"], result["hands"]),
                          (2,1,1,2))
+
+    def test_confirmation_must_use_the_recorded_pointer_and_target(self):
+        target = dict(x=0, y=0, z=1)
+        controller = dict(tracked=True, hit=True, target=target)
+        for side in ("left", "right"):
+            fields = {"source":side.title()+"Ray", side:controller}
+            self.assertIsNone(self.trial.accept(packet(2,"select", **fields)))  # byGesture
+            self.assertIsNone(self.trial.accept(packet(2,"select", byGesture=False, **fields,
+                                                        selectedWorld=dict(x=1, y=2, z=3))))
+            self.assertIsNotNone(parse(packet(2,"select", byGesture=False, **fields)))
+        self.assertIsNone(self.trial.accept(packet(2,"select",source="RightHandRay",
+                                                  selectedWorld=dict(x=2,y=3,z=4))))
+        gaze = dict(source="Eyes", gazeMode="usb", gazeHit=True, eyesLocal=target)
+        self.assertIsNone(self.trial.accept(packet(2,"select", **gaze)))  # missing left hand
+        self.assertIsNotNone(self.trial.accept(packet(2,"select", **gaze, byGesture=False)))
+        self.assertIsNotNone(self.trial.accept(packet(3,"select", **gaze, leftHand=dict(tracked=True))))
+        self.assertEqual(self.trial.sources["Eyes"], 2)
+        self.assertEqual(self.trial.summary()["gesture_selections"], 1)
+
+    def test_map_progress_is_consistent_across_pauses_and_unlabelled_revisions(self):
+        def sample(seq, rev, frame, stamp, session="a"):
+            return self.trial.accept(packet(seq, live=True, map=session*32, revision=rev,
+                                            inputFrame=frame, inputUs=stamp))
+        self.assertIsNotNone(sample(2, 4, 9, 500))
+        self.assertIsNotNone(self.trial.accept(packet(3, "pause")))
+        self.assertIsNone(sample(4, 3, 10, 600))
+        self.assertIsNone(sample(4, 4, 10, 600))
+        self.assertIsNotNone(sample(4, 4, 9, 500))
+        self.assertIsNotNone(sample(5, 6, 9, 500))
+        self.assertIsNotNone(sample(6, 7, -1, -1))
+        self.assertIsNone(sample(7, 8, 8, 499))
+        self.assertIsNotNone(sample(7, 8, 14, 600))
+        self.assertIsNotNone(sample(8, 1, 0, 0, session="b"))
+        self.assertIsNone(self.trial.accept(packet(9, inputFrame=7)))
+        self.assertEqual(self.trial.summary()["map_conflicts"], 4)
+        self.assertEqual(self.trial.last, 8)
+        self.assertFalse(self.trial.summary()["complete"])
 
     def test_no_empty_file_and_no_overwrite(self):
         with tempfile.TemporaryDirectory() as root:
