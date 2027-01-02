@@ -76,7 +76,7 @@ class RemoteCamera:
         sock = socket.create_connection(self.address, timeout=3)
         self.sock = sock
         try:
-            if self.closing.is_set():
+            if self._cancelled():
                 raise InterruptedError("camera closing")
             sock.settimeout(5)
             magic, w, h, fx, fy, cx, cy, units = CALIBRATION.unpack(read_exact(sock, CALIBRATION.size))
@@ -98,12 +98,16 @@ class RemoteCamera:
                 self._connect()
                 break
             except (EOFError, OSError) as exc:
-                failures += 1
                 self._close_socket()
+                if self._cancelled():
+                    break
+                failures += 1
                 log.warning("camera initial retry=%d reason=%s", failures, exc)
                 if self._wait_retry(min(2.0, .25 * 2 ** min(failures - 1, 3))):
                     break
         if self._cancelled():
+            # __exit__ is never called when cancellation races __enter__.
+            self._close_socket()
             raise InterruptedError("camera closing")
         self.thread = threading.Thread(target=self._receive, daemon=True, name="camera-input")
         try:
@@ -156,9 +160,12 @@ class RemoteCamera:
                     failures = 0
                 last, last_us = frame.frame_id, frame.timestamp_us
                 with self.ready:
+                    if self._cancelled():
+                        return
                     self.pending = frame
                     self.ready.notify()
         except Exception as exc:
+            self._close_socket()
             with self.ready:
                 self.failure = exc
                 self.ready.notify()
@@ -166,6 +173,8 @@ class RemoteCamera:
     def read(self):
         with self.ready:
             self.ready.wait_for(lambda: self.pending is not None or self.failure is not None or self.closing.is_set())
+            if self._cancelled():
+                raise InterruptedError("camera capture cancelled")
             if self.pending is None:
                 raise ConnectionError(f"camera link stopped: {self.failure}") from self.failure
             frame, self.pending = self.pending, None
@@ -179,13 +188,9 @@ class RemoteCamera:
         """Interrupt a blocked mapper read before the outer context exits."""
         self.closing.set()
         with self.ready:
+            self.pending = None
             self.ready.notify_all()
-        sock = self.sock
-        if sock is not None:
-            try: sock.shutdown(socket.SHUT_RDWR)
-            except OSError: pass
-            try: sock.close()
-            except OSError: pass
+        self._close_socket()
 
     def __exit__(self, *exc):
         self.cancel()

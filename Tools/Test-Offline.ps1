@@ -55,6 +55,8 @@ try {
         'tests.test_pipeline.PipelineTests.test_bad_depth_and_failed_tracking_never_advance_the_map_source',
         'tests.test_pipeline.PipelineTests.test_service_stop_cancels_a_blocked_lightweight_source',
         'tests.test_pipeline.PipelineTests.test_finite_capture_releases_watcher_before_service_shutdown',
+        'tests.test_pipeline.PipelineTests.test_cancel_at_initial_handshake_closes_socket',
+        'tests.test_pipeline.PipelineTests.test_cancel_wakes_remote_read_without_link_failure_or_stale_pair',
         'tests.test_rgbd_preview.PreviewTests.test_complete_waits_for_display_but_eof_and_stop_cancel',
         'tests.test_rgbd_preview.PreviewTests.test_last_frame_arrives_after_map_complete',
         'tests.test_rgbd_preview.PreviewTests.test_finish_wakes_slow_decoder_without_dropping_the_last_pair',

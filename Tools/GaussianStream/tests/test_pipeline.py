@@ -109,6 +109,63 @@ class PipelineTests(unittest.TestCase):
             thread.start.assert_called_once()
             camera.__exit__()
             thread.join.assert_called_once()
+
+    def test_cancel_at_initial_handshake_closes_socket(self):
+        stop = threading.Event()
+        camera = RemoteCamera("127.0.0.1", 1, stop)
+        camera.sock = Mock()
+        with patch.object(camera, "_connect", side_effect=stop.set), self.assertRaises(InterruptedError):
+            camera.__enter__()
+        camera.sock.close.assert_called_once()
+        self.assertFalse(hasattr(camera, "thread"))
+
+    def test_cancel_wakes_remote_read_without_link_failure_or_stale_pair(self):
+        for pending in (None, object()):
+            camera = RemoteCamera("127.0.0.1", 1)
+            camera.pending = pending
+            camera.cancel()
+            self.assertIsNone(camera.pending)
+            with self.assertRaises(InterruptedError):
+                camera.read()
+        # A real failure still propagates as a failure.
+        camera = RemoteCamera("127.0.0.1", 1)
+        camera.failure = EOFError("disconnected")
+        with self.assertRaisesRegex(ConnectionError, "disconnected"):
+            camera.read()
+
+    def test_stop_interrupts_stalled_calibration_without_starting_a_mapper(self):
+        stop = threading.Event()
+        args = map_server.arguments(["--source", "upstream", "--camera-host", "127.0.0.1"])
+        args.stop_event = stop
+        entered = threading.Event()
+        errors = []
+
+        def connect():
+            with ExitStack() as stack:
+                try:
+                    map_server.open_camera(args, stack)
+                except Exception as error:
+                    errors.append(error)
+
+        read_exact = camera_relay.read_exact
+
+        def stalled(sock, size):
+            entered.set()
+            return read_exact(sock, size)
+
+        client, remote = socket.socketpair()
+        with (client, remote, patch.object(socket, "create_connection", return_value=client),
+              patch.object(camera_relay, "read_exact", stalled)):
+            worker = threading.Thread(target=connect, daemon=True)
+            worker.start()
+            self.assertTrue(entered.wait(1))
+            stop.set()
+            worker.join(timeout=1)
+            self.assertFalse(worker.is_alive())
+            self.assertEqual(len(errors), 1)
+            self.assertIsInstance(errors[0], InterruptedError)
+            self.assertEqual(client.fileno(), -1)
+
     def test_finite_input_closes_while_final_map_stays_available(self):
         source_closed = threading.Event()
         stop = threading.Event()

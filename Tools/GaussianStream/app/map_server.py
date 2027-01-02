@@ -85,8 +85,13 @@ def open_camera(args, stack):
             from camera_relay import RemoteCamera
         if not args.camera_host:
             raise ValueError("upstream mode requires --camera-host")
-        return stack.enter_context(RemoteCamera(args.camera_host, args.camera_port,
-                                                 getattr(args, "stop_event", None)))
+        camera = RemoteCamera(args.camera_host, args.camera_port, getattr(args, "stop_event", None))
+        # During the initial GSC1 handshake no backend is running yet. Let the
+        # service interrupt that read as well as later reads from the mapper.
+        if camera.stop_event is None:
+            return stack.enter_context(camera)
+        with source_stop_scope(camera, camera.stop_event):
+            return stack.enter_context(camera)
     if not args.rgbd_dir:
         raise ValueError("Office0 requires --rgbd-dir pointing to the input directory")
     calibration = Calibration(tuple(args.intrinsics), args.depth_units, *(args.shape or (1200, 680)))
@@ -139,8 +144,12 @@ def serve(args, stop):
         # A finite job keeps serving the last snapshot for late viewers. It
         # must not keep the USB device or upstream camera connection open.
         with ExitStack() as capture:
+            if stop.is_set():
+                return
             if source is None:
                 source = open_camera(args, capture)
+            if stop.is_set():
+                return
             log.info("calibration=%s", source.calibration)
             with source_stop_scope(source, stop):
                 backend(source, state, video, args).run(source, args.fps, stop)
