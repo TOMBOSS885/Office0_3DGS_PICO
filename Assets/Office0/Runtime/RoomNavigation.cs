@@ -79,9 +79,7 @@ namespace RoomXR
         readonly List<XRDisplaySubsystem> displays=new List<XRDisplaySubsystem>();
         XRDevice left,right;
         bool resetHeld,paused;
-#if UNITY_EDITOR_WIN
-        bool blockLeftStick;
-#endif
+        StickReleaseGate movement;
         Vector3 initialLocal;
 
         float lastCheck=-10;
@@ -103,7 +101,13 @@ namespace RoomXR
         void CancelNavigation()
         {
             turn.Cancel();
+            movement.Cancel();
+            resetHeld = true; // Require an observed button release after an interruption.
             vignette.Motion = default;
+#if UNITY_ANDROID && !UNITY_EDITOR
+            pinchTimer = 0;
+            previousPinch = 0;
+#endif
         }
 
         void OnEnable() => Camera.onPreCull += BeforeCull;
@@ -111,7 +115,7 @@ namespace RoomXR
         void OnDisable()
         {
             Camera.onPreCull -= BeforeCull;
-            turn.Cancel();
+            CancelNavigation();
             vignette.Release();
         }
 
@@ -197,9 +201,6 @@ namespace RoomXR
         }
         void OnApplicationFocus(bool focused){
             if (!focused) CancelNavigation();
-#if UNITY_ANDROID && !UNITY_EDITOR
-            pinchTimer=0;previousPinch=0;
-#endif
         }
         void OnApplicationPause(bool value){
             paused=value;
@@ -225,6 +226,7 @@ namespace RoomXR
 #if UNITY_ANDROID && !UNITY_EDITOR
                 if(handInputEnabled && Unity.XR.PXR.PXR_HandTracking.GetActiveInputDevice()==Unity.XR.PXR.ActiveInputDevice.HandTrackingActive){
                     turn.Cancel();
+                    movement.Cancel();
                     if(!allowHandMovement)return;
                     int dir=(Pinch(Unity.XR.PXR.HandType.HandRight)?1:0)-(Pinch(Unity.XR.PXR.HandType.HandLeft)?1:0);
                     if(dir==0 || dir!=previousPinch)pinchTimer=0;
@@ -240,22 +242,23 @@ namespace RoomXR
 #endif
                 if(!left.isValid)left=InputDevices.GetDeviceAtXRNode(XRNode.LeftHand);
                 if(!right.isValid)right=InputDevices.GetDeviceAtXRNode(XRNode.RightHand);
-                TryAxis(left,out move);
-                bool tracked=Tracked(right) && Tracked(InputDevices.GetDeviceAtXRNode(XRNode.Head));
-                bool stickAvailable=TryAxis(right,out var r);
+                bool headTracked = Tracked(InputDevices.GetDeviceAtXRNode(XRNode.Head));
+                bool rightTracked = headTracked && Tracked(right);
+                bool canMove = TryAxis(left, out move) && headTracked && Tracked(left);
+                bool canTurn = TryAxis(right, out var r) && rightTracked;
 #if UNITY_EDITOR_WIN
-                // The turn policy waits for a real centred sample after right-hand trim.
                 if(viewer && viewer.previewPass && viewer.pointInteraction){
-                    // A disconnected controller can retain its last non-zero axis.
-                    bool canMove=Tracked(left) && Tracked(InputDevices.GetDeviceAtXRNode(XRNode.Head));
-                    move=PreviewHand.NavigationAxis(move,!canMove || PreviewHand.Grip(left),ref blockLeftStick);
-                    if(PreviewHand.Grip(right))stickAvailable=false;
+                    if (PreviewHand.Grip(left)) canMove = false;
+                    if (PreviewHand.Grip(right)) canTurn = false;
                 }
 #endif
-                bool reset=right.isValid&&right.TryGetFeatureValue(XRInputs.primaryButton,out bool a)&&a;
-                if(reset && !resetHeld && tracked)ResetView();
-                resetHeld=reset;
-                if(!tracked || !stickAvailable || reset)turn.Cancel();
+                bool a = false;
+                bool haveButton = rightTracked && right.TryGetFeatureValue(XRInputs.primaryButton, out a);
+                bool reset = haveButton && a;
+                if (reset && !resetHeld) ResetView();
+                resetHeld = !haveButton || reset;
+                if (!movement.Accept(canMove && !reset, move.x, move.y)) move = Vector2.zero;
+                if (!canTurn || reset) turn.Cancel();
                 else{
                     float yaw=turn.Step(r.x,r.y,dt,turnMode,turnDegreesPerSecond,turnEaseSeconds,
                         snapDegrees,allowVerticalMotion,out vertical);

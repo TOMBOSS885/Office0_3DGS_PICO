@@ -4,6 +4,26 @@ namespace RoomXR
 {
     public enum RoomTurnMode { Smooth = 0, Snap = 1 }
 
+    // Each stick re-arms independently. A missing input is not a neutral sample.
+    internal struct StickReleaseGate
+    {
+        bool waiting;
+
+        public void Cancel() => waiting = true;
+
+        public bool Accept(bool available, float x, float y)
+        {
+            if (!available || !(Math.Abs(x) <= 1 && Math.Abs(y) <= 1))
+            {
+                Cancel();
+                return false;
+            }
+            if (!waiting) return true;
+            if (x*x + y*y <= .0001f) waiting = false;
+            return false;
+        }
+    }
+
     // Both axes have already passed through the navigation stick's radial deadzone.
     internal struct RoomTurnPolicy
     {
@@ -12,12 +32,13 @@ namespace RoomXR
         public const float DefaultSpeed=60f, DefaultEase=.08f;
         const float MaxStep=1f/30f;
         float drive;
-        bool waitForCenter,snapLatched;
+        StickReleaseGate stick;
+        bool snapLatched;
 
         // A missing sample or an occupied stick cannot count as a neutral sample.
         public void Cancel(){
             drive=0;
-            waitForCenter=true;
+            stick.Cancel();
             snapLatched=false;
         }
 
@@ -25,12 +46,10 @@ namespace RoomXR
         public float Step(float x,float y,float dt,RoomTurnMode mode,float speed,float easeSeconds,
                           float snapDegrees,bool allowVertical,out float vertical){
             vertical=0;
-            if(!(Math.Abs(x)<=1 && Math.Abs(y)<=1 && dt>0 && dt<float.PositiveInfinity)){
-                Cancel();
-                return 0;
-            }
-            if(waitForCenter){
-                if(x*x+y*y<=.0001f)waitForCenter=false;
+            if (!stick.Accept(dt > 0 && dt < float.PositiveInfinity, x, y))
+            {
+                drive = 0;
+                snapLatched = false;
                 return 0;
             }
             float ax=Math.Abs(x),ay=Math.Abs(y);

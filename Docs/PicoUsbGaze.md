@@ -120,7 +120,7 @@ Windows，Unity 6000.3.24f1，PICO Integration SDK 3.4.0，PICO Live Preview 1.0
 
 ### 右摇杆转向
 
-默认使用 Snap。左右推一次转 30°，维持推杆不会连续转动，回中再推才会触发。升降时从摇杆外圈直接滑到另一侧也不会重复触发。按住侧握微调射线或恢复跟踪后，请先回中。角度在 **XR Origin → Room Navigation → Snap Degrees** 设置。选择 **Stick Turn Mode → Smooth** 可复用先前的平滑对照。
+默认使用 Snap。左右推一次转 30°，维持推杆不会连续转动，回中再推才会触发。升降时从摇杆外圈直接滑到另一侧也不会重复触发。回到 Game、复位或恢复跟踪后，移动和转向各自等待有效的摇杆回中信号。缺少输入不会解除等待。按住侧握微调射线只占用同侧摇杆，松开后该摇杆先回中再推。复位键持续按住不会在恢复跟踪时重复触发。角度在 **XR Origin → Room Navigation → Snap Degrees** 设置。选择 **Stick Turn Mode → Smooth** 可复用先前的平滑对照。
 
 ### 移动暗角
 

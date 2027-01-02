@@ -85,6 +85,25 @@ static class RoomTurnChecks
         Near(Smooth(ref turn,0),0,"no drift");
         Console.WriteLine("PASS analog response, acceleration, immediate stop and reversal");
     }
+    static void MovementRecovery()
+    {
+        var movement = new StickReleaseGate();
+        var turn = new RoomTurnPolicy();
+        Check(movement.Accept(true, 0, 1), "ordinary walking");
+        movement.Cancel(); // focus loss, reset or pause
+        Check(!movement.Accept(true, 0, 1), "held on focus regain");
+        Check(!movement.Accept(false, 0, 0), "missing input");
+        Check(!movement.Accept(true, 1, 0), "missing sample rearmed walking");
+        Near(Snap(ref turn, 1), 30, "left stick does not block right turn");
+        Check(!movement.Accept(true, 0, 0) && movement.Accept(true, 0, -1), "walk after recenter");
+        Check(!movement.Accept(false, 0, -1) && !movement.Accept(true, 0, -1), "grip or tracking loss");
+        Check(!movement.Accept(true, float.NaN, 0) && !movement.Accept(true, 0, 1), "invalid axes");
+        movement.Accept(true, 0, 0);
+        turn.Cancel();
+        Check(movement.Accept(true, 1, 0), "right grip does not block left movement");
+        Console.WriteLine("PASS independent re-centering after focus loss, reset, invalid axes and grip");
+    }
+
     static void Interruptions(){
         var turn=new RoomTurnPolicy();
         float first=Smooth(ref turn,1);
@@ -203,6 +222,7 @@ static class RoomTurnChecks
         DefaultSnap();
         Timing();
         Analog();
+        MovementRecovery();
         Interruptions();
         VerticalAndSnap();
         Tunneling();

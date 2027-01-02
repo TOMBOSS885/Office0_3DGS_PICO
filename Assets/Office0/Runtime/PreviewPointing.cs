@@ -12,12 +12,6 @@ namespace RoomXR
         public float triggerValue;
         public Pose pose;
         public Vector2 stick;
-        // A stick held off-centre when the grip is released must not
-        // instantly move the player or snap-turn the entire room.
-        public static Vector2 NavigationAxis(Vector2 axis,bool grip,ref bool blocked){
-            blocked=grip || (blocked && axis.sqrMagnitude>.0001f);
-            return blocked?Vector2.zero:axis;
-        }
         public static bool Grip(InputDevice device)=>device.isValid &&
             ((device.TryGetFeatureValue(CommonUsages.gripButton,out bool held) && held) ||
              (device.TryGetFeatureValue(CommonUsages.grip,out float value) && value>.55f));

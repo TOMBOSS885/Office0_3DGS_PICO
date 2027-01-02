@@ -42,11 +42,9 @@ namespace RoomXR
             Check(Cast(Vector3.forward*5,Vector3.back,8,out p) && m.inverse.MultiplyPoint3x4(p).z>2.99f,"back");
             Check(Cast(Vector3.forward,Vector3.left,8,out _) && Cast(Vector3.forward,Vector3.down,8,out _),"X / Y");
             Check(!grid.Cast(new Ray(Vector3.zero,Vector3.forward),Matrix4x4.zero,0,10,0,.01f,out _),"singular");
-            bool blocked=false;
-            Check(PreviewHand.NavigationAxis(Vector2.right,true,ref blocked)==Vector2.zero &&
-                PreviewHand.NavigationAxis(Vector2.right,false,ref blocked)==Vector2.zero &&
-                PreviewHand.NavigationAxis(Vector2.zero,false,ref blocked)==Vector2.zero &&
-                PreviewHand.NavigationAxis(Vector2.right,false,ref blocked)==Vector2.right,"stick interlock");
+            var movement = new StickReleaseGate();
+            Check(!movement.Accept(false,1,0) && !movement.Accept(true,1,0) &&
+                !movement.Accept(true,0,0) && movement.Accept(true,1,0),"stick interlock");
             Debug.Log("POINT_CHECK geometry=PASS");
         }
 
